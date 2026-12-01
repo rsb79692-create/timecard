@@ -1236,6 +1236,38 @@ console.log("\n[26] 2026-12-01 以降の手入力（例外）の日も自宅か�
     && /placeIds:Array\.isArray\(r\.placeIds\)\?r\.placeIds:\[\]/.test(html));
 }
 
+console.log("\n[27] 締め確定（勤怠精査を完了）の前に移動距離の未確定を知らせる");
+{
+  const fnSrc = extractFn(html, "function mileageUnconfirmedNames(d){");
+  ok("index.html から mileageUnconfirmedNames を抽出できる", !!fnSrc);
+  const UN = fnSrc ? vm.runInNewContext("(" + fnSrc + ")") : function () { return []; };
+  const req = (st) => ({ id: "r", status: st });
+  const base = {
+    ym: "2026-11",
+    enabledMap: { "002": true, "001": true },
+    names: { "001": "山田", "002": "佐藤", "003": "鈴木" },
+    byStaff: [{ employeeId: "003", staffName: "鈴木", requests: [req("approved")], pendingCount: 0 }],
+  };
+  eq("未確定の月は利用ONと申請のある職員を社員番号順に出す", UN(Object.assign({}, base, { closing: null })).join(","), "山田,佐藤,鈴木");
+  eq("確定済みで承認待ちが無ければ空", UN(Object.assign({}, base, { closing: { closedAt: "x" } })).length, 0);
+  eq("確定済みでも承認待ちの申請が残る職員は出す",
+    UN({ ym: "2026-11", closing: { closedAt: "x" }, names: {}, enabledMap: {},
+      byStaff: [{ employeeId: "009", staffName: "田中", requests: [req("pending")], pendingCount: 1 }] }).join(","), "田中");
+  eq("利用ONが居ない未確定の月は空", UN({ ym: "2026-11", closing: null, enabledMap: {}, byStaff: [] }).length, 0);
+  eq("氏名が無ければ社員番号で出す", UN({ ym: "2026-11", closing: null, enabledMap: { "007": true }, byStaff: [] }).join(","), "社員番号007");
+  eq("応答が無ければ空（呼び出し側で「確認できませんでした」を出す）", UN(null).length, 0);
+  const btnSrc = html.slice(html.indexOf("if(revDoneBtn)revDoneBtn.onclick"), html.indexOf("var revUnsetBtn="));
+  ok("締め確定は adminMonth で同じ月を調べてから確認を出す", /mileageApi\("adminMonth",\{ym:ym\}\)/.test(btnSrc) && /res\.data\.ym===ym/.test(btnSrc));
+  ok("確認の文言と赤字の注意・ボタン名", btnSrc.indexOf("移動距離申請の確定は済みましたか？") >= 0
+    && btnSrc.indexOf("未確定の移動距離申請があります（") >= 0
+    && btnSrc.indexOf('cancelLabel:"戻る"') >= 0 && btnSrc.indexOf('okLabel:"確定済み／このまま締める"') >= 0);
+  ok("締めるのは OK のときだけ（戻るでは何もしない）", /onOK:function\(\)\{reviewStatusSave\(ym,true\);\}\}\);/.test(btnSrc) && !/onCancel/.test(btnSrc));
+  ok("取得に失敗したら未確定なしと扱わず注意を出す", btnSrc.indexOf("移動距離申請の状態を確認できませんでした") >= 0);
+  ok("問い合わせ中の連打は変数で止め、管理画面を閉じた後は確認を出さない", btnSrc.indexOf("if(reviewDoneChecking)return;") >= 0 && btnSrc.indexOf('if(screen!=="admin"||viewerMode)return;') >= 0);
+  ok("労務士へ公開される旨の告知を残す", btnSrc.indexOf("労務士がCSVをダウンロードできるようになります。") >= 0);
+  ok("移動距離を使わない会社は API を呼ばない", /if\(!tenantFeature\("mileage"\)\)\{[\s\S]*?return;\s*\}/.test(btnSrc));
+}
+
 // ★ [23] の一部は非同期（handleMonthlyReport は async）。集計はその完了後に行う。
 reportTests.then(function () {
   console.log("\n================ 結果 ================");

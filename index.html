@@ -4153,13 +4153,15 @@ function showModal(opts){
   card.style.cssText="background:#fff;border-radius:2px;padding:24px;max-width:340px;width:100%;border:1px solid #adb5bd;max-height:calc(100vh - 32px);overflow-y:auto;";
   if(opts.title){var ttl=document.createElement("div");ttl.style.cssText="font-size:1rem;font-weight:900;color:#0f172a;margin-bottom:12px;";ttl.textContent=opts.title;card.appendChild(ttl);}
   var msg=document.createElement("div");msg.style.cssText="font-size:.92rem;color:#0f172a;line-height:1.6;margin-bottom:20px;white-space:pre-line;";msg.textContent=opts.message;card.appendChild(msg);
+  if(opts.warn){var wn=document.createElement("div");wn.style.cssText="font-size:.92rem;font-weight:700;color:#dc2626;line-height:1.6;margin:-8px 0 20px;white-space:pre-line;";wn.textContent=opts.warn;card.appendChild(wn);}
   var row=document.createElement("div");row.style.cssText="display:flex;gap:10px;";
   function close(){if(ov.parentNode)document.body.removeChild(ov);}
-  if(!opts.alertOnly){var cnl=document.createElement("button");cnl.textContent="キャンセル";cnl.style.cssText="flex:1;background:#dde1e7;color:#475569;border:1px solid #adb5bd;padding:11px;border-radius:2px;font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;";cnl.onclick=function(){close();if(opts.onCancel)opts.onCancel();};row.appendChild(cnl);}
+  if(!opts.alertOnly){var cnl=document.createElement("button");cnl.textContent=opts.cancelLabel||"キャンセル";cnl.style.cssText="flex:1;background:#dde1e7;color:#475569;border:1px solid #adb5bd;padding:11px;border-radius:2px;font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;";cnl.onclick=function(){close();if(opts.onCancel)opts.onCancel();};row.appendChild(cnl);}
   var ok=document.createElement("button");ok.textContent=opts.okLabel||"OK";ok.style.cssText="flex:1;background:var(--brand);color:#fff;border:none;padding:11px;border-radius:2px;font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;";ok.onclick=function(){close();if(opts.onOK)opts.onOK();};row.appendChild(ok);
   card.appendChild(row);ov.appendChild(card);
   ov.onclick=function(e){if(e.target===ov){close();if(opts.onCancel)opts.onCancel();}};
-  document.body.appendChild(ov);ok.focus();
+  // 赤字の注意があるときは、Enter で進まないよう「戻る」側を選んだ状態で開く
+  document.body.appendChild(ov);((opts.warn&&cnl)?cnl:ok).focus();
 }
 function showAlert(msg,cb){showModal({message:msg,alertOnly:true,onOK:cb});}
 function showConfirm(msg,onOK,onCancel){showModal({title:"確認",message:msg,alertOnly:false,onOK:onOK,onCancel:onCancel});}
@@ -5173,6 +5175,8 @@ var selMonth=today.getFullYear()+"-"+pad(today.getMonth()+1);
 var selDate=fmtDateKey(today);
 // 締め対象月（前月）。労務士CSVゲート・精査完了操作の基準月。selMonth/selDate とは独立に管理する。
 var reviewMonth=reviewTargetMonth();
+// 締め確定の前に移動距離の未確定を問い合わせている間 true（連打・再描画をまたいでも1回だけ問い合わせる）
+var reviewDoneChecking=false;
 var approvals=loadData("tc5_approvals",{});
 var correctionRequests=loadData("tc5_correction_requests",[]);
 var savingCount=0;  // saveRecord 進行中カウンタ（ポーリング巻き戻し防止）
@@ -7767,7 +7771,7 @@ function _renderInner(){
            +'</div>'
           :'<div style="display:flex;flex-direction:column;gap:8px;">'
              +'<div style="color:#92400e;background:#fef3c7;border:1px solid #fde68a;font-size:.82rem;padding:6px 10px;border-radius:2px;">未精査：労務士はこの月のCSVをダウンロードできません</div>'
-             +'<button class="btn-export" id="btn-review-done" style="width:auto;padding:10px 24px;">✓ この月の勤怠精査を完了</button>'
+             +'<button class="btn-export" id="btn-review-done" style="width:auto;padding:10px 24px;"'+(reviewDoneChecking?' disabled':'')+'>'+(reviewDoneChecking?'確認中…':'✓ この月の勤怠精査を完了')+'</button>'
            +'</div>')
         +(!isAdminAuthenticated||demoMode?'':'<button class="btn-export" id="btn-viewer-preview" style="width:auto;padding:10px 20px;margin-top:10px;background:#f5f3ff;color:#6d28d9;border:1px solid #ddd6fe;">👀 労務士画面の見え方を確認</button>')
         +'</div>';
@@ -10013,9 +10017,31 @@ function _renderInner(){
     var vPrevBtn=document.getElementById("btn-viewer-preview");
     if(vPrevBtn)vPrevBtn.onclick=function(){viewerPreviewSet(true);};
     var revDoneBtn=document.getElementById("btn-review-done");
-    if(revDoneBtn)revDoneBtn.onclick=function(){
+    if(revDoneBtn)revDoneBtn.onclick=async function(){
       if(viewerMode)return;
-      showConfirm(reviewMonth+" の勤怠精査を完了します。労務士がCSVをダウンロード可能になります。よろしいですか？",function(){reviewStatusSave(reviewMonth,true);});
+      var ym=reviewMonth;
+      // 移動距離を使わない会社は従来の確認だけ
+      if(!tenantFeature("mileage")){
+        showConfirm(ym+" の勤怠精査を完了します。労務士がCSVをダウンロード可能になります。よろしいですか？",function(){reviewStatusSave(ym,true);});
+        return;
+      }
+      // 締める前に、同じ月の移動距離申請の未確定を移動距離 API で調べる（2026-12-01 ユーザー指示）
+      if(reviewDoneChecking)return;
+      reviewDoneChecking=true;render();
+      var res;
+      try{res=await mileageApi("adminMonth",{ym:ym});}
+      finally{reviewDoneChecking=false;}
+      render();
+      // 問い合わせ中に管理画面を閉じた・労務士表示に切り替えたときは出さない
+      if(screen!=="admin"||viewerMode)return;
+      var warn;
+      if(res.ok&&res.data&&res.data.ym===ym){
+        var un=mileageUnconfirmedNames(res.data);
+        warn=un.length?"未確定の移動距離申請があります（"+un.join("、")+"）":"";
+      }else warn="移動距離申請の状態を確認できませんでした。移動距離の画面で確認してください。";
+      showModal({title:ym+" の締め確定",message:"労務士がCSVをダウンロードできるようになります。\n移動距離申請の確定は済みましたか？",warn:warn,
+        cancelLabel:"戻る",okLabel:"確定済み／このまま締める",
+        onOK:function(){reviewStatusSave(ym,true);}});
     };
     var revUnsetBtn=document.getElementById("btn-review-unset");
     if(revUnsetBtn)revUnsetBtn.onclick=function(){
@@ -15575,6 +15601,26 @@ async function mileageLoadAdmin(ym){
   }
   else{mileage.adminData=null;if(res.status!==0)showAlert(mileageErrText(res));}
   if(screen==="admin"&&adminTab==="mileage")render();
+}
+/** 締め確定の確認用: adminMonth の応答から、その月の移動距離が未確定の職員名を返す。
+ *  月次確定（closing）が無ければ、利用ONの職員と申請のある職員がすべて未確定。
+ *  確定済みでも、未処理（承認待ち）の申請が残る職員は未確定として出す。 */
+function mileageUnconfirmedNames(d){
+  if(!d||typeof d!=="object")return [];
+  var names=(d.names&&typeof d.names==="object")?d.names:{};
+  var byStaff=Array.isArray(d.byStaff)?d.byStaff:[];
+  var en=(d.enabledMap&&typeof d.enabledMap==="object")?d.enabledMap:{};
+  var eids={},sn={};
+  if(!d.closing){
+    Object.keys(en).forEach(function(e){if(en[e]===true)eids[e]=true;});
+    byStaff.forEach(function(st){if(st&&st.employeeId&&Array.isArray(st.requests)&&st.requests.length)eids[st.employeeId]=true;});
+  }
+  byStaff.forEach(function(st){
+    if(!st||!st.employeeId)return;
+    if(st.pendingCount>0)eids[st.employeeId]=true;
+    if(st.staffName)sn[st.employeeId]=st.staffName;
+  });
+  return Object.keys(eids).sort().map(function(e){return names[e]||sn[e]||("社員番号"+e);});
 }
 function mileageAdminSetYm(v){
   if(!/^\d{4}-\d{2}$/.test(v))return;
