@@ -1249,6 +1249,14 @@ async function main() {
     throw new Error("targetDate に未来の日付は指定できません（当日の通知が送信済み扱いで止まるため）。dryRun でのみ指定できます");
   }
 
+  // 実送信は対象日の判定時刻（JST）より前に開始しない。
+  // 外部スケジューラの誤起動でも通知記録を消費しない。
+  const cutoff = Date.parse(today + "T00:00:00+09:00") + CHECK_HOUR * 3600000;
+  if (!DRY_RUN && (!Number.isFinite(cutoff) || nowUtc.getTime() < cutoff)) {
+    console.log("[SKIP] 判定時刻前のため通知しません");
+    return;
+  }
+
   // ── Firebase 認証 ──
   // ★ 他社は匿名で読めない（/tenants は会社ID付きのトークンだけ）。サービスアカウントで読む。
   let idToken;
