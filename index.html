@@ -3672,8 +3672,10 @@ function listenFirebase() {
     // 早期 return より前に置くことで punch 画面でも反映される。管理者の履歴タブ操作には依存しない）。
     if(screen==="punch" && staffName){
       authFetch(FB_URL + "/tc5_correction_requests.json")
-        .then(function(r){return r.json();})
+        .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
         .then(function(val){if(writePolicy==="sandbox")return;
+          // 応答が成功で中身が null＝申請が0件。端末の古い控えを残さないよう空配列として反映する（2026-12-03 全件削除後に画面へ残った）
+          if(val===null)val=[];
           if(val && savingCount===0){
             var arr=typeof val==="object"&&!Array.isArray(val)?Object.values(val):val;
             var newReqs=(arr||[]).filter(Boolean);
@@ -3746,8 +3748,10 @@ function listenFirebase() {
         }
       }).catch(function(){});
     authFetch(FB_URL + "/tc5_correction_requests.json")
-      .then(function(r){return r.json();})
+      .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(val){
+        // 応答が成功で中身が null＝申請が0件。端末の古い控えを残さないよう空配列として反映する
+        if(val===null)val=[];
         if(val){
           var arr=typeof val==="object"&&!Array.isArray(val)?Object.values(val):val;
           var newReqs=(arr||[]).filter(Boolean);
