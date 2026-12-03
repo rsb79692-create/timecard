@@ -3578,7 +3578,10 @@ function ensureStaffScopedData(name){
     authFetch(FB_URL+"/tc5_paid_leave_requests.json")
       .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(v){return {v:v};})["catch"](function(){return null;}),
-    fetchJson(FB_URL+"/tc5_paid_leave_balances.json"),
+    // 残日数も「取得成功（空＝0件）」と「取得失敗」を区別する（空のときに端末の古い残日数を残さない）
+    authFetch(FB_URL+"/tc5_paid_leave_balances.json")
+      .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
+      .then(function(v){return {v:v};})["catch"](function(){return null;}),
     sid?fetchJson(FB_URL+"/tc5_staff_notifications/"+encodeURIComponent(sid)+".json"):Promise.resolve(null),
     fetchJson(FB_URL+"/tc5_meals.json"),
     fetchJson(FB_URL+"/tc5_meal_confirmations.json")
@@ -3589,7 +3592,7 @@ function ensureStaffScopedData(name){
       paidLeaveRequests=a.filter(Boolean);
       _plFetchedAt=Date.now();
     }
-    if(r[1]){var b=(typeof r[1]==="object"&&!Array.isArray(r[1]))?Object.values(r[1]):r[1];paidLeaveBalances=(b||[]).filter(Boolean).map(function(x){return normalizePaidLeaveBalance(x);});}
+    if(r[1]){var v1=r[1].v,b=(v1&&typeof v1==="object"&&!Array.isArray(v1))?Object.values(v1):(v1||[]);paidLeaveBalances=(b||[]).filter(Boolean).map(function(x){return normalizePaidLeaveBalance(x);});}
     if(r[0]!==null&&r[1]!==null)paidLeaveLoaded=true;
     if(sid&&r[2]&&typeof r[2]==="object"){
       var cur=staffNotifications[sid]||{};
@@ -3651,6 +3654,7 @@ function listenFirebase() {
       .then(function(r){if(!r.ok)throw new Error("pins HTTP "+r.status);return r.json();})
       .then(function(val){if(writePolicy==="sandbox")return;
         staffPinsLoaded=true; // 取得できた（不在＝PIN未登録も含む）。失敗時はここへ来ない
+        if(val===null)val={}; // 成功で null＝PIN 登録0件。端末の古い一覧を残さない
         if(val && JSON.stringify(val)!==JSON.stringify(staffPins)){
           staffPins=val;
           if(!document.querySelector('.time-edit-wrap')&&!showPaidLeaveForm&&!mileageBlocksRerender()&&!devWatchEditing()&&!_paidLeaveRenderGuard) render();
@@ -3660,8 +3664,9 @@ function listenFirebase() {
     // 管理者の「精査完了」押下を、開きっぱなしの労務士(viewer)/管理者/スタッフ画面へ最大10秒で反映し、
     // CSVダウンロード制限を解除する。読み取り専用の反映のため再描画は安全（入力状態には触れない）。
     authFetch(FB_URL + "/tc5_monthly_review_status.json")
-      .then(function(r){return r.json();})
+      .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(val){if(writePolicy==="sandbox")return;
+        if(val===null)val={}; // 成功で null＝精査完了の記録0件
         if(val && typeof val==="object")reviewStatusLoaded=true;
         if(val && typeof val==="object" && JSON.stringify(val)!==JSON.stringify(reviewStatus)){
           reviewStatus=val;
@@ -3736,6 +3741,7 @@ function listenFirebase() {
       // ★ エラー応答（401 等の {"error":...}）を承認データとして取り込まない（全体PUTで承認を消すため）
       .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(val){
+        if(val===null)val={}; // 成功で null＝承認0件（_apvResyncApprovals と同じ扱い。下の保存中・世代の確認はそのまま効く）
         if(!val || typeof val!=="object")return;
         // ★ 管理者の同時保存中（_apvBusyCount>0）・承認の全体PUTを後回し中（_apvPutDeferred）・取得後に書込みがあった（世代違い）ときは
         //   差し替えない。approvalsLoaded も「実際に差し替えた／既に一致していた」ときだけ立てる（使わなかった応答では立てない）。
@@ -3765,8 +3771,9 @@ function listenFirebase() {
     // 有給申請(正本)は管理者画面表示中は常時同期。有給管理タブ以外でも未対応件数バッジを最新化するため（読み取りのみ・書き込みなし）
     if(screen==="admin"){
       authFetch(FB_URL+"/tc5_paid_leave_requests.json")
-        .then(function(r){return r.json();})
+        .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
         .then(function(val){
+          if(val===null)val=[]; // 成功で null＝申請0件
           if(val){
             var arr=typeof val==="object"&&!Array.isArray(val)?Object.values(val):val;
             var next=(arr||[]).filter(Boolean);
@@ -3785,8 +3792,9 @@ function listenFirebase() {
       //   保存時は対象行を取り直して検証するため、ここで止めても古い値で書く経路は生まれない。
       if(!paidLeaveBalanceSaving&&!paidLeaveBalanceDirty&&!_plBalEditModalOpen){
         authFetch(FB_URL+"/tc5_paid_leave_balances.json")
-          .then(function(r){return r.json();})
+          .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
           .then(function(val){
+            if(val===null)val=[]; // 成功で null＝残日数0件
             if(val&&!paidLeaveBalanceDirty&&!paidLeaveBalanceSaving&&!_plBalEditModalOpen){
               var arr=typeof val==="object"&&!Array.isArray(val)?Object.values(val):val;
               paidLeaveBalances=(arr||[]).filter(Boolean).map(function(x){return normalizePaidLeaveBalance(x);});
@@ -11230,10 +11238,11 @@ function setTab(v){
   } else if(v==="paidleave"){
     paidLeaveLoading=true;_paidLeaveRenderGuard=false;render();
     Promise.all([
-      authFetch(FB_URL+"/tc5_paid_leave_requests.json").then(function(r){return r.json();}),
-      authFetch(FB_URL+"/tc5_paid_leave_balances.json").then(function(r){return r.json();})
+      authFetch(FB_URL+"/tc5_paid_leave_requests.json").then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}),
+      authFetch(FB_URL+"/tc5_paid_leave_balances.json").then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
     ]).then(function(results){
-      var plRaw=results[0],plbRaw=results[1];
+      // 成功で null＝0件（端末の古い一覧を残さない）。失敗は catch へ進み従来の一覧を残す
+      var plRaw=results[0]===null?[]:results[0],plbRaw=results[1]===null?[]:results[1];
       if(plRaw){var a=typeof plRaw==="object"&&!Array.isArray(plRaw)?Object.values(plRaw):plRaw;paidLeaveRequests=(a||[]).filter(Boolean);}
       if(plbRaw){var b=typeof plbRaw==="object"&&!Array.isArray(plbRaw)?Object.values(plbRaw):plbRaw;paidLeaveBalances=(b||[]).filter(Boolean).map(function(x){return normalizePaidLeaveBalance(x);});}
       paidLeaveLoading=false;render();
