@@ -1947,6 +1947,9 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
       iMissedDef > 0 && iMissedDef < iCutoff && iMissedEarly > iCutoff &&
       /isBeforeCutoff\(nowUtc\.getTime\(\), today, CHECK_HOUR\)\) \{\s*await runMissedCheck\(\);/.test(mainBody));
     check("判定する回は今日の判定・印の後に前日を確認する（今日の通知を遅らせない）", iMark > 0 && iMissedLate > iMark && iMissedLate !== iMissedEarly);
+    check("判定する回は、認証・判定データの取得で失敗しても前日を確認する（finally）",
+      /\} finally \{\s*await runMissedCheck\(\);\s*\}\s*if \(missedCheckError\) throw missedCheckError;\s*\}\s*$/.test(mainBody.slice(0, mainBody.indexOf("main().catch"))) &&
+      mainBody.lastIndexOf("  try {", mainBody.indexOf("[AUTH]  Firebase Anonymous Auth 開始")) > iCutoff);
     check("前日の確認は手動の日付指定の回では行わない", /const runMissedCheck = async \(\) => \{\s*if \(IS_DATE_OVERRIDE\) return;\s*try \{\s*await checkPreviousDayJudged\(today\);/.test(mainBody));
     check("判定時刻を計算できないときは緑で終わらず失敗にする",
       /if \(!Number\.isFinite\(judgeCutoffMs\(today, CHECK_HOUR\)\)\) \{\s*throw new Error/.test(mainBody) &&
