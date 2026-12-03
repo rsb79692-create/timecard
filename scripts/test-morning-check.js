@@ -361,7 +361,8 @@ check("LINE 本文に判定時刻を明示している",
     `direct=${direct}`);
   check("未打刻の通知は deliver(unconfirmed) を通す", /await deliver\(unconfirmed\);/.test(mainBody));
   check("deliver は通知記録（notifyOnce）を通して送る",
-    /async function sendMorningOnce\([\s\S]{0,1800}?const rootBase = dedupeBaseUrl\(process\.env\.FIREBASE_DATABASE_URL\);[\s\S]{0,1000}?notifyOnce\(\{[\s\S]{0,200}?makeRtdbDedupeStore\(httpRequest, rootBase, path, accessToken\)/.test(SRC) &&
+    /async function sendMorningOnce\([\s\S]{0,1800}?const accessToken = await getDedupeAccessToken\(\);[\s\S]{0,200}?notifyOnce\(\{[\s\S]{0,200}?store: dedupeStoreFor\(date, accessToken\)/.test(SRC) &&
+    /function dedupeStoreFor\(date, accessToken\) \{[\s\S]{0,300}?makeRtdbDedupeStore\(httpRequest, dedupeBaseUrl\(process\.env\.FIREBASE_DATABASE_URL\), dedupePath\(date, CHECK_HOUR\), accessToken\)/.test(SRC) &&
     /sendOnce: makeLineSendOnce\(httpRequest, LINE_TOKEN, LINE_TO\)/.test(SRC) &&
     /newRetryKey: \(\) => crypto\.randomUUID\(\)/.test(SRC));
   check("通知を確定できなかった回は exit 1（赤い実行）になる",
@@ -1800,6 +1801,143 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     }
     check("穂乃味のワークフローに TENANT_ID を足していない（従来どおり既定＝穂乃味）", !/TENANT_ID/.test(WF));
     check("穂乃味のワークフローはマンテールの Secret を参照しない", !/__MANTEL/.test(WF));
+  }
+
+  section("判定時刻より前の実行・判定の未実施（2026-12-03 の誤通知）");
+  {
+    const SCHED_BLOCK = extractBlock(SRC, "// MORNING-CHECK-SCHEDULE-BEGIN", "// MORNING-CHECK-SCHEDULE-END")
+      .split(String.fromCharCode(13) + String.fromCharCode(10)).join(String.fromCharCode(10));
+    const loadSched = (tenant) => {
+      const o = {};
+      const src = BLOCK + "\n" + DEDUPE_BLOCK + "\n" + SCHED_BLOCK +
+        "\nout.S = { MISSED_CHECK_SINCE, DEDUPE_MISSED_SLOT, judgeCutoffMs, isBeforeCutoff, prevDateOf, isJudgedNode, buildMissedMessage, markJudged, MORNING_MESSAGE_PREFIX, planDedupe };";
+      const c = makeContext(o);
+      c.process.env = tenant ? { TENANT_ID: tenant } : {};
+      vm.runInContext(src, c);
+      return o.S;
+    };
+    const S = loadSched();
+    const at = (iso) => Date.parse(iso);
+    // 12-03 の実例: 6時の回が 01:41 JST、7時の回が 02:14 JST に届いた
+    eq("6時の回が 01:41 JST に届いたら判定しない", S.isBeforeCutoff(at("2026-12-03T01:41:58+09:00"), "2026-12-03", 6), true);
+    eq("7時の回が 02:14 JST に届いたら判定しない", S.isBeforeCutoff(at("2026-12-03T02:14:53+09:00"), "2026-12-03", 7), true);
+    eq("外部スケジューラの 06:03 JST は判定する", S.isBeforeCutoff(at("2026-12-03T06:03:03+09:00"), "2026-12-03", 6), false);
+    eq("ちょうど 06:00:00 JST は判定する（境界）", S.isBeforeCutoff(at("2026-12-03T06:00:00+09:00"), "2026-12-03", 6), false);
+    eq("05:59:59.999 JST は判定しない（境界）", S.isBeforeCutoff(at("2026-12-03T05:59:59.999+09:00"), "2026-12-03", 6), true);
+    eq("7時の回が 06:30 JST に届いたら判定しない", S.isBeforeCutoff(at("2026-12-03T06:30:00+09:00"), "2026-12-03", 7), true);
+    eq("同じ日のうちに遅れた cron（12:28 JST）は判定する", S.isBeforeCutoff(at("2026-12-03T12:28:00+09:00"), "2026-12-03", 6), false);
+    eq("過去の日付の手動実行は判定する", S.isBeforeCutoff(at("2026-12-03T01:00:00+09:00"), "2026-12-01", 6), false);
+    eq("判定時刻が不正なら判定しない側へ倒す", S.isBeforeCutoff(at("2026-12-03T12:00:00+09:00"), "2026-12-03", 8), true);
+    eq("日付が不正なら判定しない側へ倒す", S.isBeforeCutoff(at("2026-12-03T12:00:00+09:00"), "2026/12/03", 6), true);
+    eq("現在時刻が数でなければ判定しない側へ倒す", S.isBeforeCutoff(NaN, "2026-12-03", 6), true);
+    eq("判定時刻は JST（UTC 21:00 = 6時）", S.judgeCutoffMs("2026-12-03", 6), at("2026-12-02T21:00:00Z"));
+    eq("前日: 月またぎ", S.prevDateOf("2026-12-01"), "2026-11-30");
+    eq("前日: 年またぎ", S.prevDateOf("2027-01-01"), "2026-12-31");
+    eq("前日: うるう年", S.prevDateOf("2028-03-01"), "2028-02-29");
+    // マンテールの30分の回
+    const M = loadSched("mantel");
+    eq("マンテール 5:30 の回は 05:29 JST に判定しない", M.isBeforeCutoff(at("2026-12-03T05:29:59+09:00"), "2026-12-03", 5.5), true);
+    eq("マンテール 5:30 の回は 05:33 JST に判定する", M.isBeforeCutoff(at("2026-12-03T05:33:03+09:00"), "2026-12-03", 5.5), false);
+    eq("マンテール 6:30 の判定時刻は 21:30 UTC", M.judgeCutoffMs("2026-12-03", 6.5), at("2026-12-02T21:30:00Z"));
+    eq("マンテールで穂乃味にしか無い判定時刻（7）は不正", Number.isNaN(M.judgeCutoffMs("2026-12-03", 7)), true);
+
+    // 判定した印
+    eq("記録が無ければ未実施", S.isJudgedNode(null), false);
+    eq("judgedAt があれば実施済み", S.isJudgedNode({ judgedAt: 1 }), true);
+    eq("judgedAt が無くても通知の枠があれば実施済み（古い形）", S.isJudgedNode({ slots: { f_x: { state: "sent" } } }), true);
+    eq("未実施の通知の枠だけなら未実施のまま", S.isJudgedNode({ slots: { missed: { state: "sent" } } }), false);
+    eq("judgedAt が文字列なら印として扱わない", S.isJudgedNode({ judgedAt: "1" }), false);
+    eq("配列は印として扱わない", S.isJudgedNode([1]), false);
+    eq("印は 2026-12-04 以降の日だけ確かめる", S.MISSED_CHECK_SINCE, "2026-12-04");
+
+    const msg = S.buildMissedMessage({ hour: 6, date: "2026-12-04", nowStr: "2026/12/05 06:03" });
+    check("判定未実施の本文は通常の通知と同じ見出しで始まる（再送の本文の検査を通る）", msg.indexOf(S.MORNING_MESSAGE_PREFIX) === 0, msg.slice(0, 40));
+    check("判定未実施の本文に対象日と判定時刻が入る", /6時判定）が実行されていません/.test(msg) && /対象日：2026-12-04/.test(msg));
+    check("判定未実施の本文は5000文字以内", msg.length <= D.MAX_MESSAGE_LEN);
+    {
+      // 判定未実施は枠 missed として通常の通知と同じ重複防止を通る（2回目は送らない）
+      const opts = { now: 1, runId: "r1", newBatchId: "b_1", newRetryKey: "00000000-0000-4000-8000-000000000000", buildText: () => msg };
+      const p1 = S.planDedupe(null, [{ slot: S.DEDUPE_MISSED_SLOT, kind: "missed" }], opts);
+      check("判定未実施は初回だけ送る", !!p1.newBatch && p1.newBatch.slots.join() === "missed");
+      const sentNode = { slots: { missed: { state: "sent", batch: "b_1" } }, batches: {} };
+      const p2 = S.planDedupe(sentNode, [{ slot: S.DEDUPE_MISSED_SLOT, kind: "missed" }], opts);
+      check("判定未実施は送信済みなら二度と送らない", !p2.newBatch && p2.resend.length === 0 && p2.skipped.length === 1);
+    }
+
+    // markJudged（偽の記録ストアで条件付き書き込みを確かめる）
+    const mkStore = (init, opts) => {
+      let value = init; let ver = 0; const o = opts || {};
+      return {
+        writes: 0,
+        get value() { return value; },
+        async read() { return { value: value === undefined ? null : JSON.parse(JSON.stringify(value)), etag: "e" + ver }; },
+        async cas(v, etag) {
+          if (o.failCas && o.failCas-- > 0) throw new Error("timeout");
+          if (o.race && o.race-- > 0) { ver++; value = Object.assign({}, value || {}, { slots: { f_other: { state: "sent" } } }); return { ok: false }; }
+          if (etag !== "e" + ver) return { ok: false };
+          ver++; value = v; this.writes++; return { ok: true };
+        },
+      };
+    };
+    const noSleep = async () => {};
+    const now = () => 1234;
+    {
+      const st = mkStore(null);
+      const r = await S.markJudged(st, now, "run1", noSleep);
+      check("記録が無い日は印を書く", r.written === true && st.value.judgedAt === 1234 && st.value.judgedRun === "run1");
+      const r2 = await S.markJudged(st, () => 9999, "run2", noSleep);
+      check("印が既にあれば書き直さない（最初の判定時刻を残す）", r2.written === false && st.value.judgedAt === 1234 && st.writes === 1);
+    }
+    {
+      const node = { slots: { f_a: { state: "sent", batch: "b1" } }, batches: { b1: { retryKey: "k" } } };
+      const st = mkStore(node);
+      await S.markJudged(st, now, "run1", noSleep);
+      check("送信済みの枠・送信の記録を消さずに印を足す", st.value.slots.f_a.state === "sent" && st.value.batches.b1.retryKey === "k" && st.value.judgedAt === 1234);
+    }
+    {
+      const st = mkStore(null, { race: 1 });
+      await S.markJudged(st, now, "run1", noSleep);
+      check("書き込みが競合したら読み直し、他の実行の枠を残して印を足す", st.value.slots.f_other.state === "sent" && st.value.judgedAt === 1234);
+    }
+    {
+      const st = mkStore(null, { failCas: 1 });
+      const r = await S.markJudged(st, now, "run1", noSleep);
+      check("書き込みの結果が分からなければ読み直してやり直す", r.written === true && st.value.judgedAt === 1234);
+    }
+    for (const bad of ["x", 1, [1]]) {
+      const st = mkStore(bad);
+      let threw = false;
+      try { await S.markJudged(st, now, "run1", noSleep); } catch (_) { threw = true; }
+      check(`記録が想定外の形（${JSON.stringify(bad)}）なら上書きせず失敗にする`, threw && st.writes === 0);
+    }
+    {
+      const st = mkStore(null, { race: 100 });
+      let threw = false;
+      try { await S.markJudged(st, now, "run1", noSleep); } catch (_) { threw = true; }
+      check("競合が続けば失敗にする（無限に回らない）", threw);
+    }
+
+    // main() の順序: 前日の確認 → 判定時刻前の終了 → Firebase 認証（判定時刻前は判定データも記録も触らない）
+    const mainBody = SRC.slice(SRC.indexOf("async function main()"));
+    const iMissed = mainBody.indexOf("await checkPreviousDayJudged(today)");
+    const iCutoff = mainBody.indexOf("if (!DRY_RUN && isBeforeCutoff(nowUtc.getTime(), today, CHECK_HOUR))");
+    const iAuth = mainBody.indexOf("[AUTH]  Firebase Anonymous Auth 開始");
+    const iFuture = mainBody.indexOf("today > getTodayJST()");
+    check("判定時刻前の実送信の回は、Firebase 認証・判定・記録の前に終える",
+      iFuture > 0 && iCutoff > iFuture && iAuth > iCutoff, `future=${iFuture} cutoff=${iCutoff} auth=${iAuth}`);
+    check("前日の判定の確認は判定時刻前の終了より前に行う（遅れた cron でも未実施に気づく）", iMissed > 0 && iMissed < iCutoff);
+    check("前日の確認は手動の日付指定の回では行わない", /if \(!IS_DATE_OVERRIDE\) \{\s*try \{\s*await checkPreviousDayJudged\(today\);/.test(mainBody));
+    check("前日の確認に失敗しても今日の判定は止めず、最後に赤い実行にする",
+      /catch \(e\) \{\s*missedCheckError = e;/.test(mainBody) && /if \(missedCheckError\) throw missedCheckError;\s*\}\s*$/.test(mainBody.slice(0, mainBody.indexOf("main().catch"))));
+    check("判定まで進んだら送信の成否にかかわらず印を書く（dryRun は書かない）",
+      /try \{\s*await judgeAndDeliver\(\);\s*\} catch \(e\) \{\s*judgeError = e;\s*\}\s*if \(!DRY_RUN\) \{\s*try \{\s*const r = await markJudged\(dedupeStoreFor\(today,/.test(mainBody));
+    check("判定の部分に印より前の return が残っていない（関数の中だけ）",
+      mainBody.indexOf("const judgeAndDeliver = async () => {") > 0 &&
+      mainBody.indexOf("const judgeAndDeliver = async () => {") < mainBody.indexOf("const deliver = async (unconfirmedNames)"));
+    check("判定未実施は前日の日付の通知記録へ枠 missed で送る",
+      /await sendMorningOnce\(prev, \[\{ slot: DEDUPE_MISSED_SLOT, kind: "missed" \}\]/.test(SRC));
+    check("判定時刻は従来どおり CHECK_HOUR（起動経路）で決め、現在時刻から決めない",
+      !/CHECK_HOUR\s*=\s*[^;]*getHours|CHECK_HOUR\s*=\s*[^;]*nowUtc/.test(SRC));
   }
 
   // ===== 結果 =====

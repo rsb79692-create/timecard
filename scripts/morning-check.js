@@ -848,6 +848,95 @@ async function dedupeSelfTest(store, runId, now) {
 }
 // MORNING-CHECK-DEDUPE-END
 
+// MORNING-CHECK-SCHEDULE-BEGIN
+// ===== 判定時刻より前の実行と、判定の未実施（2026-12-03） =====
+// ⚠⚠ 保険の cron（schedule）は大きく遅れる。2026-12-02 の6時・7時の回は約19時間40分遅れて
+//    12-03 01:41 / 02:14 JST に起動し、その時点の「JST 今日」（12-03）を判定した。まだ誰も出勤していないので
+//    全施設を未打刻として通知し、12-03 の枠を送信済みにした（その日の本当の未打刻が通知されなくなる）。
+// ★ そこで:
+//   1. 実送信の回は、判定対象日の判定時刻（JST）より前なら判定せず・記録も書かずに終える。
+//      その日の判定は判定時刻の後の実行（外部スケジューラの定時の回、または遅れて届いた cron）が行う。
+//   2. 判定した回は通知記録のノードに judgedAt（判定した時刻）を書く（未打刻が0件でも書く）。
+//   3. 各実行は前日の同じ判定時刻のノードを見て、判定した印が無ければ「判定未実施」を1回だけ通知する
+//      （枠 missed。通常の通知と同じ条件付き書き込み・同じ retry key の仕組みで二重に送らない）。
+// ★ 判定時刻は従来どおり起動経路（CHECK_HOUR）で決める。現在時刻は「判定してよいか」の判断にだけ使う。
+// ★ 印は MISSED_CHECK_SINCE 以降の日だけ確かめる（それより前の日は印を書く仕組みが無かった）。
+const MISSED_CHECK_SINCE = "2026-12-04";
+const DEDUPE_MISSED_SLOT = "missed";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+// 判定対象日の判定時刻（JST）を UTC のミリ秒で返す。形式が不正なら NaN（呼び出し側で判定しない側へ倒す）。
+function judgeCutoffMs(date, hour) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date)) || !isValidCheckHour(hour)) return NaN;
+  const base = Date.parse(String(date) + "T00:00:00+09:00");
+  return Number.isFinite(base) ? base + hour * 60 * 60 * 1000 : NaN;
+}
+
+// 判定時刻より前か。判定できないときも「前」とみなす（判定・送信しない側へ倒す）。
+function isBeforeCutoff(nowMs, date, hour) {
+  const c = judgeCutoffMs(date, hour);
+  return !Number.isFinite(c) || !(Number(nowMs) >= c);
+}
+
+// yyyy-mm-dd の前日（暦の上で。JST の日付をそのまま1日戻す）
+function prevDateOf(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date))) throw new Error("判定対象日の形式が不正です");
+  const t = Date.parse(String(date) + "T00:00:00Z") - DAY_MS;
+  return new Date(t).toISOString().slice(0, 10);
+}
+
+// そのノードの日・判定時刻に判定が行われたか。
+// judgedAt が無い古い形でも、通知の枠（未実施の通知の枠を除く）があれば判定は行われている。
+function isJudgedNode(node) {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return false;
+  if (typeof node.judgedAt === "number" && Number.isFinite(node.judgedAt)) return true;
+  const slots = node.slots;
+  if (!slots || typeof slots !== "object" || Array.isArray(slots)) return false;
+  return Object.keys(slots).some((k) => k !== DEDUPE_MISSED_SLOT);
+}
+
+// 「判定未実施」の本文。見出しは通常の通知と同じ（再送時の本文の検査を通るように）。
+function buildMissedMessage(p) {
+  return `【${MORNING_CFG.appName}】\n朝出勤未確認（${fmtCheckSlot(p.hour)}判定）が実行されていません\n\n` +
+    `対象日：${p.date}\n確認時刻：${p.nowStr}\n\n` +
+    "この日のこの判定時刻の施設は、朝の未打刻を確認できていません。\n" +
+    "GitHub Actions の実行履歴と外部スケジューラを確認してください。";
+}
+
+// 判定した印（judgedAt）を書く。既に印があれば何もしない。条件付き書き込みなので同時に走った実行と競合しても上書きしない。
+// store: makeRtdbDedupeStore と同じ形 {read() → {value, etag}, cas(value, etag) → {ok}}
+async function markJudged(store, now, runId, sleep) {
+  let ioFailures = 0;
+  for (let conflicts = 0; ;) {
+    const cur = await store.read();
+    const v = cur.value;
+    if (v !== null && v !== undefined && (typeof v !== "object" || Array.isArray(v))) {
+      // 記録の破損。上書きすると送信済みの枠まで消えるので書かない（赤い実行で知らせる）
+      throw new Error("judged: 通知記録が想定外の形のため判定の印を書けません");
+    }
+    if (v && typeof v.judgedAt === "number" && Number.isFinite(v.judgedAt)) return { written: false };
+    const next = v ? JSON.parse(JSON.stringify(v)) : {};
+    next.judgedAt = now();
+    next.judgedRun = runId;
+    let w;
+    try {
+      w = await store.cas(next, cur.etag);
+    } catch (e) {
+      // 書けたか分からない。読み直して印が入っていれば終わり（入っていなければもう一度）
+      ioFailures++;
+      if (ioFailures >= DEDUPE_IO_TRIES) throw e;
+      await sleep(DEDUPE_IO_RETRY_MS[Math.min(ioFailures - 1, DEDUPE_IO_RETRY_MS.length - 1)]);
+      continue;
+    }
+    if (w.ok) return { written: true };
+    conflicts++;
+    if (conflicts >= DEDUPE_CAS_TRIES) throw new Error("judged: 通知記録の更新が競合し続けたため判定の印を書けません");
+    await sleep(200 * conflicts);
+  }
+}
+// MORNING-CHECK-SCHEDULE-END
+
 // MORNING-CHECK-TENANTREG-BEGIN
 // ===== 会社の利用状態（/tenantReg/<会社ID>/active） =====
 // ★ 穂乃味（システム会社）は停止の対象外なので読まない（従来の経路を変えない）。
@@ -1097,7 +1186,60 @@ function sleep(ms) {
 }
 
 function candidateLabel(c) {
+  if (c.kind === "missed") return "判定未実施";
   return c.kind === "anomaly" ? "設定異常" : safeFacilityLabel(c.name);
+}
+
+// 通知記録の読み書きに使うアクセストークン（一時的な失敗は再試行。送信前なので二重通知にならない）
+let dedupeAccessToken = null;
+async function getDedupeAccessToken() {
+  for (let i = 0; dedupeAccessToken === null; i++) {
+    try {
+      dedupeAccessToken = await getServiceAccessToken(SERVICE_ACCOUNT);
+    } catch (e) {
+      if (i + 1 >= DEDUPE_IO_TRIES) throw e;
+      console.warn(`[DEDUPE] ${e.message}。再試行します`);
+      await sleep(DEDUPE_IO_RETRY_MS[Math.min(i, DEDUPE_IO_RETRY_MS.length - 1)]);
+    }
+  }
+  return dedupeAccessToken;
+}
+
+function dedupeStoreFor(date, accessToken) {
+  // ⚠⚠ 通知記録は FB_DB_URL（= .../honomi）ではなくルート直下へ置く（dedupeBaseUrl の説明を参照）
+  return makeRtdbDedupeStore(httpRequest, dedupeBaseUrl(process.env.FIREBASE_DATABASE_URL), dedupePath(date, CHECK_HOUR), accessToken);
+}
+
+// 前日の同じ判定時刻に判定が行われたかを確かめ、行われていなければ「判定未実施」を1回だけ通知する。
+async function checkPreviousDayJudged(today) {
+  const prev = prevDateOf(today);
+  if (prev < MISSED_CHECK_SINCE) {
+    console.log(`[MISSED] 前日 ${prev} は判定の印を書く前の日のため確認しません`);
+    return;
+  }
+  if (!SERVICE_ACCOUNT) {
+    console.warn("[MISSED] FIREBASE_SERVICE_ACCOUNT_KEY が無いため前日の判定の実施を確認できません（dryRun なので続行）");
+    return;
+  }
+  const store = dedupeStoreFor(prev, await getDedupeAccessToken());
+  let cur = null;
+  for (let i = 0; cur === null; i++) {
+    try {
+      cur = await store.read();
+    } catch (e) {
+      if (i + 1 >= DEDUPE_IO_TRIES) throw e;
+      console.warn(`[MISSED] 前日の通知記録の読み取りに失敗しました（${e.message}）。再試行します`);
+      await sleep(DEDUPE_IO_RETRY_MS[Math.min(i, DEDUPE_IO_RETRY_MS.length - 1)]);
+    }
+  }
+  if (isJudgedNode(cur.value)) {
+    console.log(`[MISSED] 前日 ${prev} の${fmtCheckSlot(CHECK_HOUR)}判定は実施済みです`);
+    return;
+  }
+  console.warn(`::warning::前日 ${prev} の${fmtCheckSlot(CHECK_HOUR)}判定が実施されていません。管理者へ知らせます`);
+  const nowStr = getNowJST();
+  await sendMorningOnce(prev, [{ slot: DEDUPE_MISSED_SLOT, kind: "missed" }],
+    () => buildMissedMessage({ hour: CHECK_HOUR, date: prev, nowStr }));
 }
 
 // 判定結果を「同一日 × 同一施設 × 同一判定時刻で最大1回」に絞って送る。
@@ -1109,21 +1251,10 @@ async function sendMorningOnce(date, candidates, buildText) {
     return;
   }
 
-  // ⚠⚠ 通知記録は FB_DB_URL（= .../honomi）ではなくルート直下へ置く（dedupeBaseUrl の説明を参照）
-  const rootBase = dedupeBaseUrl(process.env.FIREBASE_DATABASE_URL);
   console.log(`[DEDUPE] 通知記録: /${path}（実行ID ${RUN_ID}）`);
-  let accessToken = null;
-  for (let i = 0; accessToken === null; i++) {
-    try {
-      accessToken = await getServiceAccessToken(SERVICE_ACCOUNT);
-    } catch (e) {
-      if (i + 1 >= DEDUPE_IO_TRIES) throw e;
-      console.warn(`[DEDUPE] ${e.message}。再試行します`);
-      await sleep(DEDUPE_IO_RETRY_MS[Math.min(i, DEDUPE_IO_RETRY_MS.length - 1)]);
-    }
-  }
+  const accessToken = await getDedupeAccessToken();
   const result = await notifyOnce({
-    store: makeRtdbDedupeStore(httpRequest, rootBase, path, accessToken),
+    store: dedupeStoreFor(date, accessToken),
     candidates,
     buildText,
     sendOnce: makeLineSendOnce(httpRequest, LINE_TOKEN, LINE_TO),
@@ -1247,6 +1378,27 @@ async function main() {
   //   その日の枠が前もって「送信済み」になり、当日の本番の通知が全部止まる。
   if (IS_DATE_OVERRIDE && !DRY_RUN && today > getTodayJST()) {
     throw new Error("targetDate に未来の日付は指定できません（当日の通知が送信済み扱いで止まるため）。dryRun でのみ指定できます");
+  }
+
+  // ── 前日の判定が行われたか（行われていなければ「判定未実施」を1回だけ通知） ──
+  // ⚠ 確かめられなくても今日の判定は止めない（最後に赤い実行で知らせる）。
+  let missedCheckError = null;
+  if (!IS_DATE_OVERRIDE) {
+    try {
+      await checkPreviousDayJudged(today);
+    } catch (e) {
+      missedCheckError = e;
+      console.error(`::error::前日の判定の実施を確認・通知できませんでした（${e.message}）`);
+    }
+  }
+
+  // ── 判定対象日の判定時刻より前なら判定しない（MORNING-CHECK-SCHEDULE の説明を参照） ──
+  // ⚠ 遅れて日付をまたいだ cron がまだ誰も出勤していない朝を判定し、全施設を未打刻として通知し、
+  //   その日の枠を送信済みにしてしまうのを防ぐ。dryRun は記録を書かないので、確認のために判定まで進める。
+  if (!DRY_RUN && isBeforeCutoff(nowUtc.getTime(), today, CHECK_HOUR)) {
+    console.log(`[SKIP]  判定時刻（${today} ${fmtCheckSlot(CHECK_HOUR)}）より前の実行です。判定・通知・記録をせずに終了します（判定は判定時刻の後の実行が行います）`);
+    if (missedCheckError) throw missedCheckError;
+    return;
   }
 
   // ── Firebase 認証 ──
@@ -1380,161 +1532,183 @@ async function main() {
       "施設マスタ（拠点トークン管理）を確認してください。この回の未打刻チェックは一部の施設について行えていません。\n\n"
     : "";
 
-  // ── 送信は必ずここを通す（同一日 × 同一施設 × 同一判定時刻で最大1回） ──
-  // ⚠ sendLineMessage を判定経路から直接呼んではならない。cron と外部スケジューラの両方が走るため2通になる。
-  const deliver = async (unconfirmedNames) => {
-    const candidates = unconfirmedNames.map((n) => ({ slot: dedupeSlotKey(n), kind: "facility", name: n }));
-    if (anomalySection) candidates.push({ slot: DEDUPE_ANOMALY_SLOT, kind: "anomaly" });
-    if (candidates.length === 0) return;
-    const nowStr = getNowJST();
-    const buildText = (fresh, ctx) => {
-      const freshNames = fresh.filter((c) => c.kind === "facility").map((c) => c.name);
-      return buildMorningMessage({
-        hour: CHECK_HOUR,
-        nowStr,
-        targetDate: IS_DATE_OVERRIDE ? today : "",
-        anomalySection: fresh.some((c) => c.kind === "anomaly") ? anomalySection : "",
-        freshNames,
-        suppressedCount: (ctx && ctx.notifiedFacilityCount) || 0,
-        facilitiesCount: facilities.length,
-      });
+  // ── 判定と送信。判定まで進んだら、送信の成否にかかわらず判定した印（judgedAt）を書く ──
+  // ⚠ 印が無い日は翌日の実行が「判定未実施」として知らせる。dryRun は記録を書かない。
+  // ⚠ 判定の部分は関数にまとめる（途中の return で印を書く処理まで飛ばさないため）
+  const judgeAndDeliver = async () => {
+    // ── 送信は必ずここを通す（同一日 × 同一施設 × 同一判定時刻で最大1回） ──
+    // ⚠ sendLineMessage を判定経路から直接呼んではならない。cron と外部スケジューラの両方が走るため2通になる。
+    const deliver = async (unconfirmedNames) => {
+      const candidates = unconfirmedNames.map((n) => ({ slot: dedupeSlotKey(n), kind: "facility", name: n }));
+      if (anomalySection) candidates.push({ slot: DEDUPE_ANOMALY_SLOT, kind: "anomaly" });
+      if (candidates.length === 0) return;
+      const nowStr = getNowJST();
+      const buildText = (fresh, ctx) => {
+        const freshNames = fresh.filter((c) => c.kind === "facility").map((c) => c.name);
+        return buildMorningMessage({
+          hour: CHECK_HOUR,
+          nowStr,
+          targetDate: IS_DATE_OVERRIDE ? today : "",
+          anomalySection: fresh.some((c) => c.kind === "anomaly") ? anomalySection : "",
+          freshNames,
+          suppressedCount: (ctx && ctx.notifiedFacilityCount) || 0,
+          facilitiesCount: facilities.length,
+        });
+      };
+      await sendMorningOnce(today, candidates, buildText);
     };
-    await sendMorningOnce(today, candidates, buildText);
-  };
 
-  if (facilities.length === 0) {
-    console.log(`[OK]    ${fmtCheckSlot(CHECK_HOUR)}に判定する施設がありません — 未打刻通知はスキップ`);
-    if (anomalySection) {
-      await deliver([]);
+    if (facilities.length === 0) {
+      console.log(`[OK]    ${fmtCheckSlot(CHECK_HOUR)}に判定する施設がありません — 未打刻通知はスキップ`);
+      if (anomalySection) {
+        await deliver([]);
+      }
+      return;
     }
-    return;
-  }
 
-  // ── 当日 clockIn レコード取得 ──
-  const todayClockIns = validRecords.filter(
-    (r) => r && r.type === "clockIn" && r.date === today && !r.deleted
-  );
-  console.log(`[DATE]  対象日 ${today} の clockIn 件数: ${todayClockIns.length}`);
+    // ── 当日 clockIn レコード取得 ──
+    const todayClockIns = validRecords.filter(
+      (r) => r && r.type === "clockIn" && r.date === today && !r.deleted
+    );
+    console.log(`[DATE]  対象日 ${today} の clockIn 件数: ${todayClockIns.length}`);
 
-  // 施設情報なし clockIn の警告
-  // ⚠ 氏名は出さない（このリポジトリは PUBLIC で Actions のログを誰でも閲覧できる）。件数だけを出す。
-  const missingFacilityCount = todayClockIns.filter(
-    (r) => !(r.workFacility || r.facilityName)
-  ).length;
-  if (missingFacilityCount > 0) {
-    console.warn(`[WARN]  facility missing: 対象日 ${today} の clockIn のうち ${missingFacilityCount} 件に施設情報がありません`);
-  }
+    // 施設情報なし clockIn の警告
+    // ⚠ 氏名は出さない（このリポジトリは PUBLIC で Actions のログを誰でも閲覧できる）。件数だけを出す。
+    const missingFacilityCount = todayClockIns.filter(
+      (r) => !(r.workFacility || r.facilityName)
+    ).length;
+    if (missingFacilityCount > 0) {
+      console.warn(`[WARN]  facility missing: 対象日 ${today} の clockIn のうち ${missingFacilityCount} 件に施設情報がありません`);
+    }
 
-  // 施設マスタの施設名文字コード確認
-  console.log("[DEBUG] 施設マスタ 施設名文字コード:");
-  facilities.forEach((name) => {
-    // 表示は sanitize 後、文字コードは生の値から出す（見えない文字の診断が目的のため）。
-    console.log(`[施設確認] "${safeFacilityLabel(name)}"`, facilityCodePoints(name));
-  });
-
-  // 本日 clockIn 施設名の文字コード確認
-  console.log("[DEBUG] 本日 clockIn 施設名文字コード:");
-  if (todayClockIns.length === 0) {
-    console.log("  (なし)");
-    // 日付ずれのデバッグ用：直近5件の clockIn を出力
-    const recentClockIns = validRecords
-      .filter((r) => r && r.type === "clockIn" && !r.deleted)
-      .slice(-5);
-    console.log("[DEBUG] 直近 clockIn レコード（最大5件・日付ずれ確認用。氏名は出さない）:");
-    recentClockIns.forEach((r, i) => {
-      // ⚠ tc5_records は匿名でも書ける。date も施設名も第三者が任意に設定できるため、
-      //   生のまま公開ログへ出さない（改行を仕込まれると偽のログ行を注入できる）。
-      const fac = safeFacilityLabel(r.workFacility || r.facilityName || "");
-      console.log(`  [${i + 1}] date="${safeFacilityLabel(r.date)}" facility="${fac}"`);
+    // 施設マスタの施設名文字コード確認
+    console.log("[DEBUG] 施設マスタ 施設名文字コード:");
+    facilities.forEach((name) => {
+      // 表示は sanitize 後、文字コードは生の値から出す（見えない文字の診断が目的のため）。
+      console.log(`[施設確認] "${safeFacilityLabel(name)}"`, facilityCodePoints(name));
     });
-  } else {
+
+    // 本日 clockIn 施設名の文字コード確認
+    console.log("[DEBUG] 本日 clockIn 施設名文字コード:");
+    if (todayClockIns.length === 0) {
+      console.log("  (なし)");
+      // 日付ずれのデバッグ用：直近5件の clockIn を出力
+      const recentClockIns = validRecords
+        .filter((r) => r && r.type === "clockIn" && !r.deleted)
+        .slice(-5);
+      console.log("[DEBUG] 直近 clockIn レコード（最大5件・日付ずれ確認用。氏名は出さない）:");
+      recentClockIns.forEach((r, i) => {
+        // ⚠ tc5_records は匿名でも書ける。date も施設名も第三者が任意に設定できるため、
+        //   生のまま公開ログへ出さない（改行を仕込まれると偽のログ行を注入できる）。
+        const fac = safeFacilityLabel(r.workFacility || r.facilityName || "");
+        console.log(`  [${i + 1}] date="${safeFacilityLabel(r.date)}" facility="${fac}"`);
+      });
+    } else {
+      todayClockIns.forEach((r) => {
+        const key = (r.workFacility || r.facilityName || "").trim();
+        console.log(`[施設確認] "${safeFacilityLabel(key)}"`, facilityCodePoints(key));
+      });
+    }
+
+    // ── 施設別に出勤件数を集計（NFKC 正規化で比較） ──
+    // ⚠ 施設名は一般スタッフでも書き換えられる。"constructor" 等の名前で Object.prototype の
+    //   継承プロパティを引き当てられないよう、素の {} ではなく Object.create(null) を使う。
+    const facilityClockInCount = Object.create(null);
+    const facilityNormMap = Object.create(null);
+    facilities.forEach((name) => {
+      facilityClockInCount[name] = 0;
+      facilityNormMap[normalizeFacility(name)] = name;
+    });
+
+    // ログの取り違え防止。施設マスタには在るが今回の判定対象でない施設を、
+    // 「施設マスタ外（応援先 or 表記ゆれ）」と一緒にしない。
+    const otherHourNormMap = Object.create(null);
+    facilityEntries.forEach((f) => {
+      const name = facilityEntryName(f);
+      const norm = normalizeFacility(name);
+      if (!facilityNormMap[norm]) otherHourNormMap[norm] = { name, hour: resolveCheckHour(f) };
+    });
+    // 朝通知の除外施設（ハーベスト）も「施設マスタ外」ではない。意図的な除外として表示する。
+    const excludedNormSet = Object.create(null);
+    NOTIFY_EXCLUDE.forEach((n) => { excludedNormSet[normalizeFacility(n)] = true; });
+    // 「今回の対象外」の集計先。施設名と衝突しない入れ物を別に持つ（旧 "__other__" キーの衝突対策）。
+    const otherFacilityCount = Object.create(null);
+
+    console.log("[DEBUG] 施設マッチング結果:");
     todayClockIns.forEach((r) => {
       const key = (r.workFacility || r.facilityName || "").trim();
-      console.log(`[施設確認] "${safeFacilityLabel(key)}"`, facilityCodePoints(key));
+      const normalized = normalizeFacility(key);
+      const matchedOriginal = facilityNormMap[normalized];
+      const otherHour = otherHourNormMap[normalized];
+      const label = safeFacilityLabel(key);
+      if (!key) {
+        console.log("  workFacility/facilityName が空の clockIn をスキップ");
+      } else if (matchedOriginal) {
+        console.log(`  fac="${label}" (norm="${normalized}") → マッチ OK: "${safeFacilityLabel(matchedOriginal)}"`);
+        facilityClockInCount[matchedOriginal]++;
+      } else if (otherHour) {
+        console.log(`  fac="${label}" (norm="${normalized}") → 判定時刻 ${fmtCheckSlot(otherHour.hour)}のため今回は対象外`);
+        otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
+      } else if (excludedNormSet[normalized]) {
+        console.log(`  fac="${label}" (norm="${normalized}") → 朝通知の除外施設のため対象外`);
+        otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
+      } else {
+        console.log(`  fac="${label}" (norm="${normalized}") → 施設マスタ外（応援先 or 表記ゆれ）`);
+        otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
+      }
     });
-  }
 
-  // ── 施設別に出勤件数を集計（NFKC 正規化で比較） ──
-  // ⚠ 施設名は一般スタッフでも書き換えられる。"constructor" 等の名前で Object.prototype の
-  //   継承プロパティを引き当てられないよう、素の {} ではなく Object.create(null) を使う。
-  const facilityClockInCount = Object.create(null);
-  const facilityNormMap = Object.create(null);
-  facilities.forEach((name) => {
-    facilityClockInCount[name] = 0;
-    facilityNormMap[normalizeFacility(name)] = name;
-  });
+    // ── 施設別判定ログ ──
+    console.log("[CHECK] 施設別出勤状況:");
+    const unconfirmed = [];
+    facilities.forEach((name) => {
+      const count = facilityClockInCount[name] || 0;
+      const status = count >= 1 ? "OK  " : "未打";
+      console.log(`  [${status}] ${safeFacilityLabel(name)}  出勤 ${count} 件`);
+      if (count === 0) { unconfirmed.push(name); }
+    });
 
-  // ログの取り違え防止。施設マスタには在るが今回の判定対象でない施設を、
-  // 「施設マスタ外（応援先 or 表記ゆれ）」と一緒にしない。
-  const otherHourNormMap = Object.create(null);
-  facilityEntries.forEach((f) => {
-    const name = facilityEntryName(f);
-    const norm = normalizeFacility(name);
-    if (!facilityNormMap[norm]) otherHourNormMap[norm] = { name, hour: resolveCheckHour(f) };
-  });
-  // 朝通知の除外施設（ハーベスト）も「施設マスタ外」ではない。意図的な除外として表示する。
-  const excludedNormSet = Object.create(null);
-  NOTIFY_EXCLUDE.forEach((n) => { excludedNormSet[normalizeFacility(n)] = true; });
-  // 「今回の対象外」の集計先。施設名と衝突しない入れ物を別に持つ（旧 "__other__" キーの衝突対策）。
-  const otherFacilityCount = Object.create(null);
-
-  console.log("[DEBUG] 施設マッチング結果:");
-  todayClockIns.forEach((r) => {
-    const key = (r.workFacility || r.facilityName || "").trim();
-    const normalized = normalizeFacility(key);
-    const matchedOriginal = facilityNormMap[normalized];
-    const otherHour = otherHourNormMap[normalized];
-    const label = safeFacilityLabel(key);
-    if (!key) {
-      console.log("  workFacility/facilityName が空の clockIn をスキップ");
-    } else if (matchedOriginal) {
-      console.log(`  fac="${label}" (norm="${normalized}") → マッチ OK: "${safeFacilityLabel(matchedOriginal)}"`);
-      facilityClockInCount[matchedOriginal]++;
-    } else if (otherHour) {
-      console.log(`  fac="${label}" (norm="${normalized}") → 判定時刻 ${fmtCheckSlot(otherHour.hour)}のため今回は対象外`);
-      otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
-    } else if (excludedNormSet[normalized]) {
-      console.log(`  fac="${label}" (norm="${normalized}") → 朝通知の除外施設のため対象外`);
-      otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
-    } else {
-      console.log(`  fac="${label}" (norm="${normalized}") → 施設マスタ外（応援先 or 表記ゆれ）`);
-      otherFacilityCount[key] = (otherFacilityCount[key] || 0) + 1;
+    // 今回の判定対象外の施設の出勤
+    const otherEntries = Object.keys(otherFacilityCount);
+    if (otherEntries.length > 0) {
+      const others = otherEntries
+        .map((k) => `${safeFacilityLabel(k)}(${otherFacilityCount[k]}件)`)
+        .join(", ");
+      console.log(`[CHECK] 今回の判定対象外の施設に出勤あり: ${others}`);
     }
-  });
 
-  // ── 施設別判定ログ ──
-  console.log("[CHECK] 施設別出勤状況:");
-  const unconfirmed = [];
-  facilities.forEach((name) => {
-    const count = facilityClockInCount[name] || 0;
-    const status = count >= 1 ? "OK  " : "未打";
-    console.log(`  [${status}] ${safeFacilityLabel(name)}  出勤 ${count} 件`);
-    if (count === 0) { unconfirmed.push(name); }
-  });
+    console.log(
+      `[CHECK] 未打刻施設 ${unconfirmed.length} 件: ` +
+      (unconfirmed.length > 0 ? unconfirmed.map(safeFacilityLabel).join(", ") : "なし")
+    );
 
-  // 今回の判定対象外の施設の出勤
-  const otherEntries = Object.keys(otherFacilityCount);
-  if (otherEntries.length > 0) {
-    const others = otherEntries
-      .map((k) => `${safeFacilityLabel(k)}(${otherFacilityCount[k]}件)`)
-      .join(", ");
-    console.log(`[CHECK] 今回の判定対象外の施設に出勤あり: ${others}`);
+    // ── 未確認が 0 件なら（設定異常が無ければ）通知せず終了 ──
+    if (unconfirmed.length === 0 && !anomalySection) {
+      console.log("[OK]    全施設出勤確認済み — LINE通知スキップ");
+      return;
+    }
+
+    // ── 送信（設定異常があれば同じ1通へまとめる。通知済みの枠は載せない） ──
+    await deliver(unconfirmed);
+    console.log("[DONE]  処理完了");
+  };
+  let judgeError = null;
+  try {
+    await judgeAndDeliver();
+  } catch (e) {
+    judgeError = e;
   }
-
-  console.log(
-    `[CHECK] 未打刻施設 ${unconfirmed.length} 件: ` +
-    (unconfirmed.length > 0 ? unconfirmed.map(safeFacilityLabel).join(", ") : "なし")
-  );
-
-  // ── 未確認が 0 件なら（設定異常が無ければ）通知せず終了 ──
-  if (unconfirmed.length === 0 && !anomalySection) {
-    console.log("[OK]    全施設出勤確認済み — LINE通知スキップ");
-    return;
+  if (!DRY_RUN) {
+    try {
+      const r = await markJudged(dedupeStoreFor(today, await getDedupeAccessToken()), Date.now, RUN_ID, sleep);
+      console.log(`[JUDGED] ${today} の${fmtCheckSlot(CHECK_HOUR)}判定を記録しました${r.written ? "" : "（記録済み）"}`);
+    } catch (e) {
+      console.error(`::error::判定した印を書けませんでした（${e.message}）。翌日に判定未実施と誤って通知されることがあります`);
+      if (!judgeError) judgeError = e;
+    }
   }
-
-  // ── 送信（設定異常があれば同じ1通へまとめる。通知済みの枠は載せない） ──
-  await deliver(unconfirmed);
-  console.log("[DONE]  処理完了");
+  if (judgeError) throw judgeError;
+  if (missedCheckError) throw missedCheckError;
 }
 
 main().catch((err) => {
