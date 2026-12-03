@@ -908,8 +908,18 @@ function buildMissedMessage(p) {
 // store: makeRtdbDedupeStore と同じ形 {read() → {value, etag}, cas(value, etag) → {ok}}
 async function markJudged(store, now, runId, sleep) {
   let ioFailures = 0;
+  const readWithRetry = async () => {
+    for (let i = 0; ; i++) {
+      try {
+        return await store.read();
+      } catch (e) {
+        if (i + 1 >= DEDUPE_IO_TRIES) throw e;
+        await sleep(DEDUPE_IO_RETRY_MS[Math.min(i, DEDUPE_IO_RETRY_MS.length - 1)]);
+      }
+    }
+  };
   for (let conflicts = 0; ;) {
-    const cur = await store.read();
+    const cur = await readWithRetry();
     const v = cur.value;
     if (v !== null && v !== undefined && (typeof v !== "object" || Array.isArray(v))) {
       // 記録の破損。上書きすると送信済みの枠まで消えるので書かない（赤い実行で知らせる）
@@ -1329,6 +1339,7 @@ async function main() {
     for (let i = 0; ; i++) {
       try {
         tenantAccessToken = await getServiceAccessToken(SERVICE_ACCOUNT);
+        dedupeAccessToken = tenantAccessToken;
         active = await readTenantActive(
           httpRequest, dedupeBaseUrl(process.env.FIREBASE_DATABASE_URL), TENANT_ID, tenantAccessToken
         );
@@ -1382,20 +1393,27 @@ async function main() {
 
   // ── 前日の判定が行われたか（行われていなければ「判定未実施」を1回だけ通知） ──
   // ⚠ 確かめられなくても今日の判定は止めない（最後に赤い実行で知らせる）。
+  // ★ 判定する回では今日の判定・通知・印の後に行う（前日の通知の待ちで今日の通知を遅らせない）。
   let missedCheckError = null;
-  if (!IS_DATE_OVERRIDE) {
+  const runMissedCheck = async () => {
+    if (IS_DATE_OVERRIDE) return;
     try {
       await checkPreviousDayJudged(today);
     } catch (e) {
       missedCheckError = e;
       console.error(`::error::前日の判定の実施を確認・通知できませんでした（${e.message}）`);
     }
-  }
+  };
 
   // ── 判定対象日の判定時刻より前なら判定しない（MORNING-CHECK-SCHEDULE の説明を参照） ──
   // ⚠ 遅れて日付をまたいだ cron がまだ誰も出勤していない朝を判定し、全施設を未打刻として通知し、
   //   その日の枠を送信済みにしてしまうのを防ぐ。dryRun は記録を書かないので、確認のために判定まで進める。
+  // ⚠ 判定時刻を計算できないときは「前」と同じ緑の終わり方にしない（その日の通知が黙って消えるため）
+  if (!Number.isFinite(judgeCutoffMs(today, CHECK_HOUR))) {
+    throw new Error("判定対象日の判定時刻を計算できません（日付・判定時刻を確認してください）");
+  }
   if (!DRY_RUN && isBeforeCutoff(nowUtc.getTime(), today, CHECK_HOUR)) {
+    await runMissedCheck();
     console.log(`[SKIP]  判定時刻（${today} ${fmtCheckSlot(CHECK_HOUR)}）より前の実行です。判定・通知・記録をせずに終了します（判定は判定時刻の後の実行が行います）`);
     if (missedCheckError) throw missedCheckError;
     return;
@@ -1707,6 +1725,7 @@ async function main() {
       if (!judgeError) judgeError = e;
     }
   }
+  await runMissedCheck();
   if (judgeError) throw judgeError;
   if (missedCheckError) throw missedCheckError;
 }

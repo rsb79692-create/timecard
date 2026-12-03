@@ -114,7 +114,7 @@
 - 施設ごとの判定時刻の正本は `scripts/morning-check.js` の `LATE_CHECK_FACILITIES`（コード側）。**施設マスタ側に持たせない。** `morning-check.js` と `index.html` の同名 `DEFAULT_FACILITIES` を同期しない。
 - 判定時刻は会社ごと（`MORNING_TENANTS.<会社ID>.runHours`。穂乃味 `[6,7]`・マンテール `[5,"5:30",6,"6:30"]`。30分の回は `"H:30"` で書き、分は 00/30 だけ）。足すときはその会社のワークフロー（`morning-check.yml`／`morning-check-mantel.yml` と起動元）も足す。`CHECK_HOUR` 不正は既定へ倒さず `exit 1`（checkHour 空の dispatch: 穂乃味=6時〔外部スケジューラの経路。変えない〕・マンテール=exit 1）。判定時刻を実行時の現在時刻から決めない。
 - 通知の重複抑止記録は `FIREBASE_DATABASE_URL` のオリジン直下 `/morningNotify`（他社は `/srv/<会社ID>/morningNotify`。`/honomi` 配下にしない）。他社は `/tenantReg/<会社ID>/active` が `true` でなければ送らない。マンテールのワークフローへ穂乃味の LINE の Secret を渡さない。未確定の送信を本文と retry key を作り直して送らない。ワークフローへ `concurrency:` を足さない。cron と外部スケジューラのどちらも外さない。
-- 実送信の回は判定対象日の判定時刻（JST）より前なら判定・通知・記録をせずに終える（遅れて日付をまたいだ cron の誤通知。2026-12-03）。判定した回は記録へ `judgedAt` を書き、前日の印が無ければ「判定未実施」を1回だけ通知する。印を書く処理・前日の確認を外さない。
+- 実送信の回は判定対象日の判定時刻（JST）より前ならその日の判定・通知・記録をせずに終える（遅れて日付をまたいだ cron の誤通知。2026-12-03）。判定した回は記録へ `judgedAt` を書き、前日の印が無ければ「判定未実施」を1回だけ通知する。印を書く処理・前日の確認を外さない。
 
 **従業員・施設マスタの保存（`master-save.md`）**
 - `tc5_staff` / `master/locations` を手元の一覧で全体 PUT しない。保存のたびに最新を取り直し、変える1件の添字だけに書く（追加は `if-match: null_etag`、削除は末尾の1件を移す1回の PATCH で配列に空きを作らない）。
