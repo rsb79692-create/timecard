@@ -1417,6 +1417,7 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
   const MANTEL_FACILITIES = [
     "あんず苑", "こもれびの里", KIYOMI, "小春の里", "小春日和", "はるぞら",
     "つむぎの里", "ふたばの里", "笑福", "さざんか", "清美の郷", "せせらぎの里",
+    "デイサービス成幸花山",
   ];
   // 会社IDを指定して判定ブロック一式を読み込む。設定不正なら { exitCode } を返す。
   function loadTenant(tenantId, src) {
@@ -1428,7 +1429,7 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
         (src || BLOCK) + "\n" + DEDUPE_BLOCK + "\n" + TENANTREG_BLOCK +
           "\nout.M = { MORNING_CFG, MORNING_TENANTS, DEFAULT_FACILITIES, NOTIFY_EXCLUDE, DEFAULT_CHECK_HOUR, CHECK_HOURS," +
           " LATE_CHECK_FACILITIES, resolveCheckHour, selectFacilitiesForHour, expectedFacilityCountForHour," +
-          " findMonitoringAnomalies, findMissingLateFacilities, isValidCheckHour, safeFacilityLabel, normalizeFacility, facilityEntryName," +
+          " findMonitoringAnomalies, findMissingLateFacilities, findRegisteredPendingFacilities, isValidCheckHour, safeFacilityLabel, normalizeFacility, facilityEntryName," +
           " DEDUPE_ROOT, dedupePath, dedupeSlotKey, buildMorningMessage, MORNING_MESSAGE_PREFIX, planDedupe," +
           " tenantRegActiveUrl, readTenantActive };",
         c
@@ -1446,12 +1447,12 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
   {
     eq("マンテールの朝出勤確認は有効", MT.MORNING_CFG.enabled, true);
     eq("通知の見出しはマンテール タイムカード", MT.MORNING_CFG.appName, "マンテール タイムカード");
-    eq("施設はオーナー決定の12施設（順序も含めて一致）", arr(MT.DEFAULT_FACILITIES), JSON.stringify(MANTEL_FACILITIES));
+    eq("施設はオーナー決定の13施設（順序も含めて一致。デイサービス成幸花山 は 2026-12-04 追加）", arr(MT.DEFAULT_FACILITIES), JSON.stringify(MANTEL_FACILITIES));
     eq("朝通知の除外施設は無い", arr(MT.NOTIFY_EXCLUDE), "[]");
-    eq("判定時刻は 5時・5時30分・6時・6時30分", arr(MT.CHECK_HOURS), "[5,5.5,6,6.5]");
+    eq("判定時刻は 5時・5時30分・6時・6時30分・9時", arr(MT.CHECK_HOURS), "[5,5.5,6,6.5,9]");
     eq("既定の判定時刻は6時", MT.DEFAULT_CHECK_HOUR, 6);
     eq("既定と異なる判定時刻（2026-11-03 オーナー指示）", JSON.stringify(MT.LATE_CHECK_FACILITIES),
-      JSON.stringify({ "あんず苑": 5, "清美の郷": 5, "さざんか": "5:30", "はるぞら": "6:30" }));
+      JSON.stringify({ "あんず苑": 5, "清美の郷": 5, "さざんか": "5:30", "はるぞら": "6:30", "デイサービス成幸花山": 9 }));
     check("施設名に重複が無い（正規化後）",
       new Set(MT.DEFAULT_FACILITIES.map(MT.normalizeFacility)).size === MANTEL_FACILITIES.length);
     check("判定時刻の指定のキーは正規化済み",
@@ -1460,19 +1461,26 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
 
   section("マンテール: 施設ごとの判定時刻（あんず苑・清美の郷 5時／さざんか 5時30分／はるぞら 6時30分／その他 6時）");
   {
-    const MANTEL_SLOTS = { "あんず苑": 5, "清美の郷": 5, "さざんか": 5.5, "はるぞら": 6.5 };
+    const MANTEL_SLOTS = { "あんず苑": 5, "清美の郷": 5, "さざんか": 5.5, "はるぞら": 6.5, "デイサービス成幸花山": 9 };
     MANTEL_FACILITIES.forEach((n) => {
       const want = MANTEL_SLOTS[n] !== undefined ? MANTEL_SLOTS[n] : 6;
       eq(n + " の判定時刻", MT.resolveCheckHour({ name: n, token: "t" }), want);
     });
     const master = MANTEL_FACILITIES.map((n, i) => ({ name: n, token: "t" + i }));
     const pick = (h) => MT.selectFacilitiesForHour(master, h).map(MT.facilityEntryName);
-    const m5 = pick(5), m530 = pick(5.5), m6 = pick(6), m630 = pick(6.5);
+    const m5 = pick(5), m530 = pick(5.5), m6 = pick(6), m630 = pick(6.5), m9 = pick(9);
     eq("5時の回は あんず苑・清美の郷", JSON.stringify(m5), JSON.stringify(["あんず苑", "清美の郷"]));
     eq("5時30分の回は さざんか だけ", JSON.stringify(m530), JSON.stringify(["さざんか"]));
     eq("6時30分の回は はるぞら だけ", JSON.stringify(m630), JSON.stringify(["はるぞら"]));
-    eq("6時の回は残り8施設", m6.length, 8);
-    const all = m5.concat(m530, m6, m630);
+    eq("9時の回は デイサービス成幸花山 だけ（出勤 9:00。2026-12-04 追加）", JSON.stringify(m9), JSON.stringify(["デイサービス成幸花山"]));
+    eq("6時の回は残り8施設（既存施設の判定時刻は変えていない）", m6.length, 8);
+    eq("9時の期待件数は1", MT.expectedFacilityCountForHour(9), 1);
+    check("デイサービス成幸花山 が施設マスタに無ければ9時の回で設定異常（表記ゆれに気づける）",
+      MT.findMonitoringAnomalies(master.filter((f) => f.name !== "デイサービス成幸花山"), 9, 0, null)
+        .some((a) => /施設マスタにありません/.test(a)));
+    check("デイサービス成幸花山 が無くても6時の回は設定異常にしない（別の回の異常を混ぜない）",
+      MT.findMonitoringAnomalies(master.filter((f) => f.name !== "デイサービス成幸花山"), 6, 8, null).length === 0);
+    const all = m5.concat(m530, m6, m630, m9);
     eq("全施設がどれか1つの回にだけ属する", all.length, MANTEL_FACILITIES.length);
     eq("回をまたいだ重複が無い", new Set(all).size, MANTEL_FACILITIES.length);
     check("6時の回に " + KIYOMI + " を含む（バッククォートの施設名でも判定できる）", m6.indexOf(KIYOMI) !== -1);
@@ -1505,6 +1513,57 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
       MT.resolveCheckHour({ name: "小春日和", morningCheckHour: 5, hour: 5 }) === 6);
   }
 
+  section("マンテール: 施設マスタへ未登録（準備中）の施設");
+  {
+    // 準備中の表を差し替えて読み込む（実際の設定値に依存しない）
+    const withPending = (list) => loadTenant("mantel",
+      BLOCK.replace(/pendingFacilities: \[[^\]]*\],/, () => "pendingFacilities: " + JSON.stringify(list) + ","));
+    check("準備中の表を差し替えられる（以下の検査の前提）", /pendingFacilities: \[[^\]]*\],/.test(BLOCK));
+    const P = withPending(["小春の里", "はるぞら"]);
+    const full = MANTEL_FACILITIES.map((n, i) => ({ name: n, token: "t" + i }));
+    const without = full.filter((f) => f.name !== "小春の里" && f.name !== "はるぞら");
+    eq("準備中が無ければ6時の期待件数は8", MT.expectedFacilityCountForHour(6), 8);
+    eq("準備中の施設は6時の期待件数から外す", P.expectedFacilityCountForHour(6), 7);
+    eq("準備中の施設は6時30分の期待件数から外す", P.expectedFacilityCountForHour(6.5), 0);
+    eq("準備中でない判定時刻の期待件数は変わらない", P.expectedFacilityCountForHour(5), 2);
+    const sel6 = P.selectFacilitiesForHour(without, 6).length;
+    eq("未登録の施設は判定対象に入らない（出勤漏れにしない）",
+      P.selectFacilitiesForHour(without, 6).map(P.facilityEntryName).indexOf("小春の里"), -1);
+    eq("未登録でも6時の回は設定異常にしない", P.findMonitoringAnomalies(without, 6, sel6, null).length, 0,
+      JSON.stringify(P.findMonitoringAnomalies(without, 6, sel6, null)));
+    eq("判定時刻を指定した施設（はるぞら）が未登録でも6時30分の回は設定異常にしない",
+      P.findMonitoringAnomalies(without, 6.5, 0, null).length, 0);
+    check("準備中の表が無い設定では、未登録は従来どおり設定異常",
+      MT.findMonitoringAnomalies(without, 6, sel6, null).some((a) => /しかありません/.test(a)) &&
+      MT.findMonitoringAnomalies(without, 6.5, 0, null).some((a) => /施設マスタにありません/.test(a)));
+    check("準備中でない施設が消えたら設定異常（改ざん検知は残る）",
+      P.findMonitoringAnomalies(without.filter((f) => f.name !== "笑福"), 6, sel6 - 1, null).some((a) => /しかありません/.test(a)));
+    // 後日、施設マスタへ登録したら表を直さなくても判定時刻どおりに判定される
+    eq("登録後は小春の里を6時の回で判定する",
+      P.selectFacilitiesForHour(full, 6).map(P.facilityEntryName).indexOf("小春の里") !== -1, true);
+    eq("登録後ははるぞらを6時30分の回で判定する",
+      arr(P.selectFacilitiesForHour(full, 6.5).map(P.facilityEntryName)), JSON.stringify(["はるぞら"]));
+    eq("登録後も設定異常にしない", P.findMonitoringAnomalies(full, 6, P.selectFacilitiesForHour(full, 6).length, null).length, 0);
+    eq("登録済みの準備中の施設は期待件数へ戻す", P.expectedFacilityCountForHour(6, full), 8);
+    eq("登録済みの準備中の施設を検出する（表から外し忘れの警告）", arr(P.findRegisteredPendingFacilities(full)), JSON.stringify(["小春の里", "はるぞら"]));
+    eq("未登録なら検出しない", arr(P.findRegisteredPendingFacilities(without)), "[]");
+    {
+      // 準備中の小春の里が登録済みのまま、準備中でない笑福（6時）を消されたら件数不足で気づく（2026-12-04 security-agent 指摘）
+      const tampered = full.filter((f) => f.name !== "笑福");
+      const n6 = P.selectFacilitiesForHour(tampered, 6).length;
+      check("登録済みの準備中の施設があっても、別の施設の削除は設定異常になる",
+        P.findMonitoringAnomalies(tampered, 6, n6, null).some((a) => /しかありません/.test(a)),
+        JSON.stringify(P.findMonitoringAnomalies(tampered, 6, n6, null)));
+    }
+    check("準備中の施設が登録済みなら外し忘れをログで知らせる",
+      SRC.indexOf("findRegisteredPendingFacilities(facilityEntries)") !== -1);
+    check("施設マスタを読めない回（コード側の控え）は準備中の施設を判定しない",
+      SRC.indexOf("let facilityEntries = DEFAULT_FACILITIES.filter((n) => !isPendingFacility(n));") !== -1);
+    eq("控えに無い施設名は設定不正で止める", (withPending(["存在しない施設"]) || {}).exitCode, 1);
+    eq("文字列以外は設定不正で止める", (withPending([1]) || {}).exitCode, 1);
+    eq("表記ゆれ（空白・全角）でも同じ施設として扱う", withPending(["小春 の里"]).expectedFacilityCountForHour(6), 7);
+  }
+
   section("マンテール: バッククォートを含む施設名");
   {
     eq("正規化で施設名が変わらない", MT.normalizeFacility(KIYOMI), KIYOMI);
@@ -1535,7 +1594,8 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     eq("6時の回の記録の場所", MT.dedupePath("2026-11-04", 6), "srv/mantel/morningNotify/2026-11-04/h6");
     eq("5時30分の回の記録の場所（RTDB のキーに . や : を使わない）", MT.dedupePath("2026-11-04", 5.5), "srv/mantel/morningNotify/2026-11-04/h5m30");
     eq("6時30分の回の記録の場所", MT.dedupePath("2026-11-04", 6.5), "srv/mantel/morningNotify/2026-11-04/h6m30");
-    check("4つの回の記録の場所がすべて別", new Set([5, 5.5, 6, 6.5].map((h) => MT.dedupePath("2026-11-04", h))).size === 4);
+    check("5つの回の記録の場所がすべて別", new Set([5, 5.5, 6, 6.5, 9].map((h) => MT.dedupePath("2026-11-04", h))).size === 5);
+    eq("9時の回の記録の場所", MT.dedupePath("2026-12-05", 9), "srv/mantel/morningNotify/2026-12-05/h9");
     eq("本文の見出し（5時30分判定）",
       MT.buildMorningMessage({ hour: 5.5, nowStr: "2026/11/04 05:33", anomalySection: "", freshNames: ["さざんか"], suppressedCount: 0, facilitiesCount: 1 })
         .split("\n").slice(0, 2).join("\n"),
@@ -1575,13 +1635,13 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
   section("会社ごとの判定時刻の設定不正で起動を止める");
   {
     const bad = [
-      ['    runHours: [5, "5:30", 6, "6:30"],\n    defaultHour: 6,', '    runHours: [5, "5:30", 6, "6:30"],\n    defaultHour: 7,', "既定が判定時刻に無い"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', "    runHours: [],", "判定時刻が空"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', '    runHours: [5, "5:30", 5.5, 6],', "判定時刻の重複（\"5:30\" と 5.5）"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', "    runHours: [5, 24],", "範囲外の判定時刻"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', '    runHours: ["五", 6],', "数値でない判定時刻"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', '    runHours: [5, "5:15", 6],', "30分以外の分（5:15）"],
-      ['    runHours: [5, "5:30", 6, "6:30"],', "    runHours: [5, 5.25, 6],", "30分以外の端数（5.25）"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],\n    defaultHour: 6,', '    runHours: [5, "5:30", 6, "6:30", 9],\n    defaultHour: 7,', "既定が判定時刻に無い"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', "    runHours: [],", "判定時刻が空"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', '    runHours: [5, "5:30", 5.5, 6],', "判定時刻の重複（\"5:30\" と 5.5）"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', "    runHours: [5, 24],", "範囲外の判定時刻"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', '    runHours: ["五", 6],', "数値でない判定時刻"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', '    runHours: [5, "5:15", 6],', "30分以外の分（5:15）"],
+      ['    runHours: [5, "5:30", 6, "6:30", 9],', "    runHours: [5, 5.25, 6],", "30分以外の端数（5.25）"],
       ['      "あんず苑": 5,\n      "清美の郷": 5,', '      "あんず苑": 7,\n      "清美の郷": 5,', "判定時刻に無い時刻の施設"],
       ['      "さざんか": "5:30",', '      "さざんか": "7:30",', "判定時刻に無い30分の施設"],
     ];
@@ -1692,7 +1752,7 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     {
       const r = runEnv(Object.assign({ CHECK_HOUR: "7" }, mantelBase));
       check("マンテールで CHECK_HOUR=7 は exit 1（通信しない）", r.status === 1 && !/\[RTDB\]|\[TENANT\]|\[AUTH\]/.test(String(r.stdout)) &&
-        /有効値: 5, 5:30, 6, 6:30/.test(r.stderr), String(r.stderr).slice(0, 200));
+        /有効値: 5, 5:30, 6, 6:30, 9/.test(r.stderr), String(r.stderr).slice(0, 200));
     }
     ["5:15", "5.5", "5:3", "05:30x", "6:60"].forEach((v) => {
       const r = runEnv(Object.assign({ CHECK_HOUR: v }, mantelBase));
@@ -1748,7 +1808,7 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
       arr(MT.CHECK_HOURS));
     {
       // 外部スケジューラの案内（コメント）にも4つの回がそろっている（起動元の無い回を作らない）
-      ["5", "5:30", "6", "6:30"].forEach((v) => {
+      ["5", "5:30", "6", "6:30", "9"].forEach((v) => {
         check(`外部スケジューラの案内に checkHour "${v}" の呼び出しがある`,
           MWF.indexOf('"checkHour":"' + v + '"') !== -1);
       });
@@ -1846,6 +1906,10 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     eq("マンテール 6:30 の回は 06:30:00 JST で判定する", M.isBeforeCutoff(at("2026-12-03T06:30:00+09:00"), "2026-12-03", 6.5), false);
     eq("マンテール 6:30 の判定時刻は 21:30 UTC", M.judgeCutoffMs("2026-12-03", 6.5), at("2026-12-02T21:30:00Z"));
     eq("マンテールで穂乃味にしか無い判定時刻（7）は不正", Number.isNaN(M.judgeCutoffMs("2026-12-03", 7)), true);
+    eq("マンテール 9時の判定時刻は 00:00 UTC（JST と UTC の日付が同じ）", M.judgeCutoffMs("2026-12-05", 9), at("2026-12-05T00:00:00Z"));
+    eq("9時の回は 08:59 JST の実行では判定しない", M.isBeforeCutoff(at("2026-12-04T23:59:00Z"), "2026-12-05", 9), true);
+    eq("9時の回は 09:03 JST の実行で判定する", M.isBeforeCutoff(at("2026-12-05T00:03:00Z"), "2026-12-05", 9), false);
+    eq("穂乃味で9時は不正", Number.isNaN(S.judgeCutoffMs("2026-12-05", 9)), true);
 
     // 判定した印
     eq("記録が無ければ未実施", S.isJudgedNode(null), false);
@@ -1856,6 +1920,25 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     eq("judgedAt が文字列なら印として扱わない", S.isJudgedNode({ judgedAt: "1" }), false);
     eq("配列は印として扱わない", S.isJudgedNode([1]), false);
     eq("印は 2026-12-04 以降の日だけ確かめる", S.MISSED_CHECK_SINCE, "2026-12-04");
+    // 会社ごとの開始日（2026-12-04 review 指摘: 運用開始前の回について「判定未実施」を送らない）
+    eq("マンテールは運用開始前なので前日の確認をしない（null）", loadSched("mantel").MISSED_CHECK_SINCE, null);
+    check("null のときは前日の記録を読まずに戻る",
+      /const prev = prevDateOf\(today\);\s*if \(MISSED_CHECK_SINCE === null\) \{[\s\S]{0,200}?return;/.test(SRC));
+    {
+      const withSince = (v) => {
+        const o = {};
+        const c = makeContext(o);
+        c.process.env = { TENANT_ID: "mantel" };
+        try {
+          vm.runInContext(BLOCK.replace("missedCheckSince: null,", () => "missedCheckSince: " + v + ",") + "\n" + DEDUPE_BLOCK + "\n" + SCHED_BLOCK +
+            "\nout.v = MISSED_CHECK_SINCE;", c);
+        } catch (e) { if (e && e.exitCode !== undefined) return { exitCode: e.exitCode }; throw e; }
+        return o.v;
+      };
+      eq("日付を書けばその日から確かめる", withSince('"2026-12-08"'), "2026-12-08");
+      eq("日付の形でない値は設定不正で止める", (withSince('"12/8"') || {}).exitCode, 1);
+      eq("数値は設定不正で止める", (withSince("20261208") || {}).exitCode, 1);
+    }
 
     const msg = S.buildMissedMessage({ hour: 6, date: "2026-12-04", nowStr: "2026/12/05 06:03" });
     check("判定未実施の本文は通常の通知と同じ見出しで始まる（再送の本文の検査を通る）", msg.indexOf(S.MORNING_MESSAGE_PREFIX) === 0, msg.slice(0, 40));

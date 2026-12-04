@@ -134,8 +134,9 @@ const MORNING_TENANTS = {
       "ミュゲの泉": 7,
     },
   },
-  // マンテール株式会社（2026-11-03 オーナー決定: 12施設・除外なし）
+  // マンテール株式会社（2026-11-03 オーナー決定: 12施設・除外なし。2026-12-04 デイサービス成幸花山 を追加して13施設）
   // 判定時刻（2026-11-03 オーナー指示で変更）: あんず苑・清美の郷 5時 ／ さざんか 5時30分 ／ はるぞら 6時30分 ／ その他 6時
+  // 2026-12-04 オーナー指示: デイサービス成幸花山（出勤 9:00。同日に施設マスタへ登録済み）を追加し 9時に判定する
   // ⚠ 施設名はスタッフ一覧の表示どおり。施設マスタの表記と一致するかは未確認（dryRun の [FAC] ログで確かめる）。
   // ⚠ "Kiyomi`s郷あゆむ" はバッククォートを含む。テンプレートリテラルへ直書きしない（文字列は "..." で書く）。
   mantel: {
@@ -145,15 +146,26 @@ const MORNING_TENANTS = {
       "あんず苑", "こもれびの里", "Kiyomi`s郷あゆむ", "小春の里",
       "小春日和", "はるぞら", "つむぎの里", "ふたばの里",
       "笑福", "さざんか", "清美の郷", "せせらぎの里",
+      "デイサービス成幸花山",
     ],
     notifyExclude: [],
-    runHours: [5, "5:30", 6, "6:30"],
+    // 施設マスタへ未登録（準備中）の施設。defaultFacilities にある名前だけを書ける。
+    // ★ ここにある施設は、施設マスタに無くても「出勤漏れ」にも「設定異常」にもしない（施設マスタを読めずコード側の控えで判定する回も対象にしない）。
+    // ★ 施設マスタへ登録すれば、この表を直さなくても次の朝から判定時刻（lateCheckFacilities）どおりに判定される。
+    //   登録を確かめたら、この表から外す（外すまでは、その施設が施設マスタから消えても設定異常で知らせない）。
+    pendingFacilities: [],
+    // 前日の「判定未実施」を確かめ始める日（yyyy-mm-dd）。null = まだ確かめない。
+    // ⚠ 定時の起動（cron-job.org）を登録し、全部の判定時刻が1回ずつ動いたのを確かめた日を書く。
+    //   運用開始前の日を確かめると、まだ一度も動いていない回について「判定未実施」が届く（2026-12-04 review 指摘）。
+    missedCheckSince: null,
+    runHours: [5, "5:30", 6, "6:30", 9],
     defaultHour: 6,
     lateCheckFacilities: {
       "あんず苑": 5,
       "清美の郷": 5,
       "さざんか": "5:30",
       "はるぞら": "6:30",
+      "デイサービス成幸花山": 9,
     },
   },
 };
@@ -214,6 +226,24 @@ const DEFAULT_FACILITIES = MORNING_CFG.defaultFacilities;
 // ===== 朝打刻通知から除外する施設 =====
 // ハーベストは朝の未打刻通知の対象外（打刻機能・管理画面は通常通り）
 const NOTIFY_EXCLUDE = MORNING_CFG.notifyExclude;
+
+// ===== 施設マスタへ未登録（準備中）の施設 =====
+// 期待件数・判定時刻の施設の見当たらない検査・コード側の控えでの判定から外す（未登録を出勤漏れ・設定異常にしない）。
+// 施設マスタへ登録されれば、施設マスタにある施設として通常どおり判定される（この表は判定対象の決定には使わない）。
+// ⚠ 控え（defaultFacilities）に無い名前は書き間違いなので止める。黙って無視すると、実在の施設の監視が外れたことに誰も気づけない。
+const PENDING_FACILITIES = (function () {
+  const raw = MORNING_CFG.pendingFacilities === undefined ? [] : MORNING_CFG.pendingFacilities;
+  const defaults = DEFAULT_FACILITIES.map(normalizeFacility);
+  if (!Array.isArray(raw) || !raw.every((n) => typeof n === "string" && defaults.indexOf(normalizeFacility(n)) !== -1)) {
+    console.error("[ERROR] MORNING_TENANTS の pendingFacilities が不正です（defaultFacilities にある施設名だけを書けます）");
+    process.exit(1);
+  }
+  return raw.slice();
+})();
+function isPendingFacility(name) {
+  const norm = normalizeFacility(name);
+  return PENDING_FACILITIES.some((n) => normalizeFacility(n) === norm);
+}
 
 // ===== 施設別 未打刻判定時刻（JST時） =====
 // 1回の実行は「その回の判定時刻に属する施設」だけを見る。
@@ -329,11 +359,22 @@ function resolveCheckHour(f) {
 
 // コード側で「この判定時刻に在るはず」の施設数。DEFAULT_FACILITIES から導く。
 // 施設マスタ（一般スタッフが書ける）が壊れても、この期待値は改ざんされない。
-function expectedFacilityCountForHour(hour) {
+// entries（施設マスタ）を渡すと、準備中の施設のうち施設マスタに実在するものは期待件数へ戻す。
+// ⚠ 一律に引くと、登録済みの準備中の施設が実際の件数に数えられ、同じ判定時刻の別の施設を消されても件数が合ってしまう。
+function expectedFacilityCountForHour(hour, entries) {
   const excludeNorms = NOTIFY_EXCLUDE.map(normalizeFacility);
+  const presentNorms = (entries || []).map((f) => normalizeFacility(facilityEntryName(f)));
   return DEFAULT_FACILITIES.filter(
-    (n) => !excludeNorms.includes(normalizeFacility(n)) && resolveCheckHour(n) === hour
+    (n) => !excludeNorms.includes(normalizeFacility(n)) &&
+      (!isPendingFacility(n) || presentNorms.indexOf(normalizeFacility(n)) !== -1) &&
+      resolveCheckHour(n) === hour
   ).length;
+}
+
+// 準備中の表にあるのに施設マスタへ登録済みの施設（表から外し忘れ。外すまで、その施設が消えても設定異常にならない）
+function findRegisteredPendingFacilities(entries) {
+  const presentNorms = (entries || []).map((f) => normalizeFacility(facilityEntryName(f)));
+  return PENDING_FACILITIES.filter((n) => presentNorms.indexOf(normalizeFacility(n)) !== -1);
 }
 
 // この回（hour）で判定する施設エントリだけを返す。
@@ -359,7 +400,7 @@ function selectFacilitiesForHour(entries, hour) {
 function findMissingLateFacilities(entries) {
   const norms = (entries || []).map((f) => normalizeFacility(facilityEntryName(f)));
   return Object.keys(LATE_CHECK_FACILITIES).filter(
-    (k) => norms.indexOf(normalizeFacility(k)) === -1
+    (k) => norms.indexOf(normalizeFacility(k)) === -1 && !isPendingFacility(k)
   );
 }
 
@@ -378,7 +419,7 @@ function findMonitoringAnomalies(entries, hour, selectedCount, fallbackReason) {
   }
   // ⚠ 「0件」だけを見ては足りない。4件中3件を改名されても残り1件で成立してしまい、
   //    消された施設の未打刻通知が恒久的に消える。期待件数に満たない時点で異常とする。
-  const expected = expectedFacilityCountForHour(hour);
+  const expected = expectedFacilityCountForHour(hour, entries);
   if (selectedCount < expected) {
     anomalies.push(
       selectedCount === 0
@@ -861,7 +902,18 @@ async function dedupeSelfTest(store, runId, now) {
 //      （枠 missed。通常の通知と同じ条件付き書き込み・同じ retry key の仕組みで二重に送らない）。
 // ★ 判定時刻は従来どおり起動経路（CHECK_HOUR）で決める。現在時刻は「判定してよいか」の判断にだけ使う。
 // ★ 印は MISSED_CHECK_SINCE 以降の日だけ確かめる（それより前の日は印を書く仕組みが無かった）。
-const MISSED_CHECK_SINCE = "2026-12-04";
+// 会社ごとの設定（missedCheckSince）があればそちらを使う。穂乃味は未設定＝従来どおり 2026-12-04。
+// null の会社は確かめない（運用開始前）。日付の形でない値は設定不正で止める。
+const MISSED_CHECK_SINCE = (function () {
+  if (!Object.prototype.hasOwnProperty.call(MORNING_CFG, "missedCheckSince")) return "2026-12-04";
+  const v = MORNING_CFG.missedCheckSince;
+  if (v === null) return null;
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+    console.error("[ERROR] MORNING_TENANTS の missedCheckSince が不正です（yyyy-mm-dd か null）");
+    process.exit(1);
+  }
+  return v;
+})();
 const DEDUPE_MISSED_SLOT = "missed";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
@@ -1223,6 +1275,10 @@ function dedupeStoreFor(date, accessToken) {
 // 前日の同じ判定時刻に判定が行われたかを確かめ、行われていなければ「判定未実施」を1回だけ通知する。
 async function checkPreviousDayJudged(today) {
   const prev = prevDateOf(today);
+  if (MISSED_CHECK_SINCE === null) {
+    console.log("[MISSED] この会社は前日の判定の確認を始めていません（missedCheckSince 未設定。運用開始前）");
+    return;
+  }
   if (prev < MISSED_CHECK_SINCE) {
     console.log(`[MISSED] 前日 ${prev} は判定の印を書く前の日のため確認しません`);
     return;
@@ -1453,7 +1509,8 @@ async function main() {
     // ── 施設マスタ取得（Firebase 優先、なければ DEFAULT_FACILITIES） ──
     // エントリ形式（文字列 / {name, token, ...}）の差を吸収するため、そのままの形で保持する。
     // ⚠ 判定時刻は**絶対にここから読まない**（正本はコード側の LATE_CHECK_FACILITIES。冒頭の説明を参照）。
-    let facilityEntries = DEFAULT_FACILITIES.slice();
+    // ⚠ 控えで判定する回も、施設マスタへ未登録（準備中）の施設は対象にしない（未登録の施設を出勤漏れにしない）
+    let facilityEntries = DEFAULT_FACILITIES.filter((n) => !isPendingFacility(n));
     // 施設マスタを採用できなかった理由。採用できていれば null のまま。
     // ⚠ ログへ出すだけにしない。古い控えで走っている＝新設施設が監視外、という状態を
     //   誰も知らないまま毎朝続くことになる。後段で LINE の設定異常通知へ載せる。
@@ -1519,6 +1576,12 @@ async function main() {
       if (unknown.length > 0) {
         console.warn(`[WARN]  DEFAULT_FACILITIES に無い施設があります: ${unknown.map(safeFacilityLabel).join(", ")}`);
         console.warn("[WARN]  scripts/morning-check.js の DEFAULT_FACILITIES を更新してください（期待件数の正本）。");
+      }
+      // 準備中の表にあるのに登録済みの施設。判定はされているが、表から外すまで削除・改名に気づけない。
+      const registeredPending = findRegisteredPendingFacilities(facilityEntries);
+      if (registeredPending.length > 0) {
+        console.warn(`[WARN]  準備中（pendingFacilities）の施設が施設マスタに登録されています: ${registeredPending.map(safeFacilityLabel).join(", ")}`);
+        console.warn("[WARN]  判定は行っています。MORNING_TENANTS の pendingFacilities から外してください。");
       }
     }
 
