@@ -154,7 +154,7 @@
 
 ## 環境変数名・secret 名（名前のみ。値は表示・記録しない）
 
-- **GitHub Actions Secrets**: `LINE_CHANNEL_ACCESS_TOKEN` / `LINE_TO_ID` / `FIREBASE_API_KEY` / `FIREBASE_DATABASE_URL` / `FIREBASE_SERVICE_ACCOUNT_KEY`／`LINE_CHANNEL_ACCESS_TOKEN__MANTEL` / `LINE_TO_ID__MANTEL`（マンテールの朝出勤確認。登録状況は未確認）
+- **GitHub Actions Secrets**: `LINE_CHANNEL_ACCESS_TOKEN` / `LINE_TO_ID` / `FIREBASE_API_KEY` / `FIREBASE_DATABASE_URL` / `FIREBASE_SERVICE_ACCOUNT_KEY`／`LINE_CHANNEL_ACCESS_TOKEN__MANTEL` / `LINE_TO_ID__MANTEL`（マンテールの朝出勤確認。2026-12-04 登録・テスト通知の受信確認済み）
 - **Vercel**（`api/` が参照する12件）: `LINE_CHANNEL_ACCESS_TOKEN` / `LINE_TO_ID` / `DISCORD_WEBHOOK_URL` / `FIREBASE_SERVICE_ACCOUNT_KEY` / `FIREBASE_DATABASE_URL` / `FIREBASE_PROJECT_ID` / `TC_ENC_KEY` / `TC_PIN_PEPPER` / `DEVICE_SWEEP_KEY` / `MDOC_SUPABASE_URL` / `MDOC_SUPABASE_KEY`（公開キー）/ `MDOC_INGEST_KEY`
   - ⚠ この一覧を「未使用の整理」の根拠にしない（`AUTH.md` §8）。`TC_PIN_PEPPER` を消すと PIN 認証が全滅、`TC_ENC_KEY` を消すと保存済み PIN が復号不能、`DEVICE_SWEEP_KEY` を消すと持ち出し検知の確定の主経路が止まる。
 - **会社ごとの通知用**: 上の通知用の名前に `__<会社ID大文字>` を付ける（例 `DISCORD_WEBHOOK_URL__MANTEL`）。未設定の会社の通知は送らない（穂乃味の宛先へ倒さない）。

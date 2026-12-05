@@ -161,7 +161,7 @@
         dryRun の `[FAC]` ログで13施設が5時2件・5時30分1件・6時8件・6時30分1件・9時1件に分かれること、`[WARN] DEFAULT_FACILITIES に無い施設` と「設定異常」が出ないことを確かめる。
         ``Kiyomi`s郷あゆむ`` は半角のバッククォートを含む。全角の「｀」は NFKC で同じ施設として照合されるが、アポストロフィ「'」などは別の施設になる（その場合はマスタかコードの表記を合わせる）。
       - 穂乃味と同じく、シフト・休日は見ない（毎日、出勤の打刻が1件も無い施設を通知する）。施設名は公開リポジトリの Actions ログに出る（穂乃味と同じ）。
-      - ⚠ **起動は今のところ `workflow_dispatch` だけ**（`schedule` の cron は無い。オーナーのテスト送信の後に保険として足すかを決める）。定時の起動は cron-job.org から（手順: [`schedulers-and-notifications.md`](schedulers-and-notifications.md)「マンテールの朝出勤確認」）。
+      - ⚠ **起動は今のところ `workflow_dispatch` だけ**（`schedule` の cron は無い。オーナーのテスト送信の後に保険として足すかを決める）。定時の起動は cron-job.org から（手順: [`schedulers-and-notifications.md`](schedulers-and-notifications.md)「マンテールの朝出勤確認」。**5本は 2026-12-05 に登録・有効化済み、初回発火は 2026-12-06 05:03 JST**）。
       - ワークフローの入力:
 
         | 入力 | 既定 | 意味 |
