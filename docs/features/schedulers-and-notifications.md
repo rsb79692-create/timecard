@@ -54,7 +54,7 @@
    `FIREBASE_DATABASE_URL` / `FIREBASE_SERVICE_ACCOUNT_KEY` は穂乃味と共用で登録済み（変更しない）。
 2. **マンテールが「利用中」であることを確かめる**（システム管理者画面の会社一覧）。停止中（`/tenantReg/mantel/active` が `true` でない）のあいだは、以下のどの実行も `[SKIP] 会社 mantel は利用停止中です` で何もせずに終わる。
 3. **判定だけを試す（送らない）**: Actions → 「朝出勤確認 LINE通知（マンテール）」→ Run workflow。`checkHour` = `6`、`dryRun` = ON（既定）。
-   ログの `[FAC]` で施設が8件（6時）に並び、`[WARN] DEFAULT_FACILITIES に無い施設` や「設定異常」が無いことを見る。`checkHour` = `5`（あんず苑・清美の郷の2件）・`5:30`（さざんか の1件）・`6:30`（はるぞら の1件）でも同様に確かめる。
+   ログの `[FAC]` で施設が7件（6時）に並び、`[WARN] DEFAULT_FACILITIES に無い施設` や「設定異常」が無いことを見る。`checkHour` = `5`（あんず苑の1件）・`5:30`（さざんか・清美の郷の2件）・`6:30`（はるぞら・小春の里の2件）でも同様に確かめる。
    施設マスタの表記がスタッフ一覧と違えば（特に ``Kiyomi`s郷あゆむ``）、ここで分かる。
 4. **二重通知防止の確認（送らない）**: `selfTest` = ON で実行（`checkHour` は空でよい）。`[SELFTEST] PASS` を確かめる（`/srv/mantel/morningNotify/_selftest` だけを書く）。
 5. **テスト送信（1通だけ届く）**: `testNotify` = ON、`dryRun` = **OFF**、`checkHour` は空でよい。マンテールの宛先へ「【マンテール タイムカード】テスト通知」が1通届くことを確かめる。
