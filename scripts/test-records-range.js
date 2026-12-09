@@ -794,7 +794,12 @@ section("8. index.html 側の結線");
     ["SW が古い版を報告したら自動更新を要求する", /if\(_swSaysStale\)\{_appVersionLastCheck=now;appRequestAutoReload\(_swStaleVersion,"sw-stale-recheck"\);return;\}/],
     // ★ 「後で」を押した直後の画面復帰で即再表示されないこと（間隔ゲートのあとで判定する）
     ["_swSaysStale の判定は5分間隔ゲートのあと", /if\(now-_appVersionLastCheck<APP_VERSION_MIN_GAP_MS\)return;\s*\n\s*if\(_swSaysStale\)/],
-    ["recordsReady のガードを外していない", /if\(!recordsReady&&writePolicy==="full"\)\{/]
+    // 打刻画面へ入るときの取り直し中（_punchEntryWait）も同じガードで止める（records-range.md の PUNCH-ENTRY-REFRESH）
+    ["recordsReady のガードを外していない", /if\(\(!recordsReady\|\|_punchEntryWait\)&&writePolicy==="full"\)\{/],
+    ["打刻ボタンは取り直し中は押せない",
+      /var _recWait=\(!recordsReady\|\|_punchEntryWait\)&&writePolicy==="full";/],
+    ["打刻と施設変更の両方で取り直し中を止める（2か所）", { test: (h) => (h.match(/if\(\(!recordsReady\|\|_punchEntryWait\)&&writePolicy==="full"\)\{/g) || []).length === 2 }],
+    ["取り直しの取り込みは mergeRecordsRange 経由（records の全置換をしない）", /mergeRecordsRange\(d,d,incoming\); \/\/ 今も未送信の打刻は/]
   ];
   wired.forEach(([name, re]) => check(name, re.test(html)));
   check("tc5_records の絞り込みなしの全件 GET が 1 箇所も残っていない",

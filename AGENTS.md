@@ -50,7 +50,7 @@
 | 有給取得履歴・有給申請の期間指定・承認済みの取消 | [`paid-leave-history.md`](docs/features/paid-leave-history.md) | `node scripts/test-paid-leave-history.js` / `node scripts/test-paid-leave-range.js` / `node scripts/test-paid-leave-cancel.js` |
 | 有給の付与日 LINE通知（毎朝・毎週月曜） | [`paid-leave-grant-notify.md`](docs/features/paid-leave-grant-notify.md) | `node scripts/test-paid-leave-notify.js` |
 | 有給残日数・打刻・月別出勤日数の注意点 | [`business-data-notes.md`](docs/features/business-data-notes.md) | `node scripts/test-paid-leave-grant-edit.js` |
-| `tc5_records` の取得範囲・承認漏れ集計 | [`records-range.md`](docs/features/records-range.md) | `node scripts/test-records-range.js` / `node scripts/test-unapproved-summary.js` |
+| `tc5_records` の取得範囲・承認漏れ集計・打刻画面へ入るときの当日分の取り直し | [`records-range.md`](docs/features/records-range.md) | `node scripts/test-records-range.js` / `node scripts/test-unapproved-summary.js`（打刻画面の変更時は `tests/visual/punch-entry-refresh.js`） |
 | index.html（app shell）のキャッシュ・`sw.js`・配信版の自動更新 | [`app-shell-cache.md`](docs/features/app-shell-cache.md) | `node scripts/test-records-range.js` / `node scripts/test-app-auto-update.js` |
 | 打刻の端末保存と自動再送 | [`punch-outbox.md`](docs/features/punch-outbox.md) | `node scripts/test-punch-outbox.js` |
 | 承認済み有給の日の本人打刻禁止 | [`punch-leave-guard.md`](docs/features/punch-leave-guard.md) | `node scripts/test-punch-leave-guard.js` |
@@ -88,6 +88,7 @@
 
 **tc5_records の取得範囲・キャッシュ（`records-range.md` / `app-shell-cache.md`）**
 - クライアントは `tc5_records` を全件取得しない。範囲取得は必ず `date` 索引で行い、**`orderBy="$key"` + `startAt` を使わない**（ID が時系列順でない）。`id` に時系列の意味を持たせない。
+- 打刻画面へ入るたびに当日分を取り直し（`punchEntryRefresh`）、届くまで打刻・施設変更を止める。取り込みは `mergeRecordsRange` 経由（端末は起動時・日付変更時しか当日分を読まないため。外すと施設をまたぐ退勤が押せない）。
 - 取得済み範囲は区間の集合（`_recIvs`）。当月・当年の上限は `recMonthEnd()` / `recYearEnd()` で当日に丸める。日付の基準は `fmtDateKey()`。
 - 未取得の期間を「0件」と断定しない（`recordsMonthKnown()` の判定順・`recordsOperationStartMonth()` と `recordsOldestMonth()` の使い分けを変えない）。承認漏れは集計確定まで「集計中」を表示し続ける。
 - 過去分スキャンは「完了 → 即連鎖」、同時取得 `HISTORY_CONCURRENCY` は 1（実測なしで上げない）。停滞時の逃げ道は表示用・過去分の両方に置く。追い越された古い応答は捨てる。

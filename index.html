@@ -6018,7 +6018,75 @@ function _applyDemoUiLock(){
   var edits=app.querySelectorAll(".time-edit-wrap select,.time-edit-wrap input,.time-edit-wrap button");
   for(var m=0;m<edits.length;m++)lock(edits[m]);
 }
+// ★ PUNCH-ENTRY-REFRESH: 打刻画面へ入るたびに、その日の打刻をサーバから取り直す（穂乃味・他社とも）。
+//   施設端末は起動時と日付が変わったときにしか当日分を読まないため、朝から使っている端末は
+//   その後にほかの施設で押された出勤を知らず、施設をまたぐ退勤・施設変更が押せなかった（2026-12-09 マンテール）。
+//   届くまでは打刻ボタンを押せなくし、届かなければ（通信不良・時間切れ）従来どおり端末の内容で打刻させる。
+var PUNCH_ENTRY_TIMEOUT_MS=8000,PUNCH_ENTRY_PREFETCH_MS=20000;
+var _punchEntryWait=false,_punchEntryFail=false,_punchEntryGen=0,_punchEntryPrevScreen="",_punchEntryCtl=null,_punchEntryPre=null;
+// 当日分の取得を始める。始めた時点の当日の未送信の打刻を控える
+// （取得中に送信が終わって未送信の一覧から外れ、しかも応答に間に合わなかった打刻を、取り込みで消さないため）
+function punchEntryStart(){
+  var d=recToday();
+  var keep=punchOutboxPending().filter(function(e){return !e.kind&&e.rec&&e.rec.date===d;})
+    .map(function(e){return JSON.parse(JSON.stringify(e.rec));});
+  if(typeof navigator!=="undefined"&&navigator.onLine===false)return {d:d,at:Date.now(),keep:keep,ctl:null,p:Promise.resolve(null)}; // 通信が無いなら待たせない
+  var ctl=(typeof AbortController!=="undefined")?new AbortController():null,timer=null;
+  var to=new Promise(function(r){timer=setTimeout(function(){if(ctl)ctl.abort();r(null);},PUNCH_ENTRY_TIMEOUT_MS);});
+  var p=Promise.race([fetchRecordsRange(d,d,ctl?{signal:ctl.signal}:null),to])
+    .then(function(v){if(timer)clearTimeout(timer);return v;},function(){if(timer)clearTimeout(timer);return null;});
+  return {d:d,at:Date.now(),keep:keep,ctl:ctl,p:p};
+}
+// PIN の確認と同時に読み始める（認証の通信と直列にしない。マンテールなどサーバで PIN を確かめる会社）。
+// 読むのは施設端末のトークンでもともと読める範囲で、認証に失敗したら捨てる
+function punchEntryPrefetch(){
+  if(writePolicy!=="full"||viewerMode||!recordsReady)return;
+  punchEntryDropPrefetch();
+  _punchEntryPre=punchEntryStart();
+}
+function punchEntryDropPrefetch(){
+  if(_punchEntryPre&&_punchEntryPre.ctl)_punchEntryPre.ctl.abort();
+  _punchEntryPre=null;
+}
+function punchEntryRefresh(){
+  var gen=++_punchEntryGen,pre=_punchEntryPre;
+  _punchEntryPre=null;
+  var job=(pre&&pre.d===recToday()&&Date.now()-pre.at<PUNCH_ENTRY_PREFETCH_MS)?pre:null;
+  if(!job){if(pre&&pre.ctl)pre.ctl.abort();job=punchEntryStart();}
+  _punchEntryCtl=job.ctl;_punchEntryWait=true;_punchEntryFail=false;
+  // PINの確認と同時に読み始めた分が届かなかった（認証が長引いて打ち切られた等）ときは、ここで1回だけ取り直す
+  var jp=(job===pre)?job.p.then(function(v){
+    if(v!==null&&v!==undefined)return v;
+    if(gen!==_punchEntryGen||(typeof navigator!=="undefined"&&navigator.onLine===false))return v;
+    job=punchEntryStart();_punchEntryCtl=job.ctl;return job.p;
+  }):job.p;
+  jp.then(function(v){
+    if(gen!==_punchEntryGen)return; // 画面を出入りした後の古い応答は使わない
+    var d=job.d;
+    if(v===null||v===undefined||recToday()!==d){_punchEntryFail=true;return;}
+    var incoming=Array.isArray(v)?v.filter(Boolean):Object.values(v).filter(Boolean);
+    var seen={};incoming.forEach(function(r){if(r&&r.id)seen[r.id]=true;});
+    job.keep.forEach(function(r){if(r.id&&!seen[r.id]){incoming.push(r);seen[r.id]=true;}});
+    var before=records.filter(function(r){return r&&r.date===d;});
+    if(JSON.stringify(before)===JSON.stringify(incoming))return; // 変わっていなければ端末保存を書き直さない
+    mergeRecordsRange(d,d,incoming); // 今も未送信の打刻は punchOutboxMergeInto で残る
+  })["finally"](function(){
+    if(gen!==_punchEntryGen)return;
+    _punchEntryWait=false;_punchEntryCtl=null;
+    // ほかの非同期処理と同じく、入力中のフォームは描き直さない（閉じるときの描画で反映される）
+    if(screen==="punch"&&!document.querySelector('.time-edit-wrap')&&!showPaidLeaveForm&&!mileageBlocksRerender()&&!devWatchEditing()&&!_paidLeaveRenderGuard)render();
+  });
+}
+function punchEntryWatch(){
+  if(screen==="punch"&&_punchEntryPrevScreen!=="punch"&&writePolicy==="full"&&!viewerMode&&recordsReady&&!_punchSaving)punchEntryRefresh();
+  else if(screen!=="punch"&&(_punchEntryWait||_punchEntryFail)){
+    _punchEntryGen++;_punchEntryWait=false;_punchEntryFail=false;
+    if(_punchEntryCtl){_punchEntryCtl.abort();_punchEntryCtl=null;} // 画面を離れたら通信も止める
+  }
+  _punchEntryPrevScreen=screen;
+}
 function render(){
+  punchEntryWatch(); // 打刻画面へ入ったら当日分を取り直す
   _applyModeBanner();
   _renderInner();
   if(_pmSummaryRefresh)_pmSummaryRefresh(); // 打刻漏れまとめ画面を開いていれば一覧を作り直す（保存した行を消す・失敗で戻す）
@@ -6716,13 +6784,14 @@ function _renderInner(){
     // ★ サーバの当日打刻をまだ受け取れていない間は、すべての打刻ボタンを押せなくする。
     //   端末キャッシュだけで判定すると、他端末で行われた当日の打刻を見落として二重打刻になる。
     //   （スタッフ選択→PIN入力の所要時間中に届くため、通常は利用者の目に触れない）
-    var _recWait=!recordsReady&&writePolicy==="full";
+    var _recWait=(!recordsReady||_punchEntryWait)&&writePolicy==="full";
     if(_recWait){ci=false;co=false;cbs=false;cbe=false;cfc=false;}
     // 承認済み有給の日は勤務打刻ボタンを押せなくする（表示だけ。保存は _execPunch で必ず止める）
     var _plBlock=punchOutboxEnabled()&&punchLeaveBlocked(staffName,dk);
     if(_plBlock){ci=false;co=false;cbs=false;cbe=false;cfc=false;}
     // ★ 応援ありのスタッフは、その日最初の出勤を「施設を選ぶ画面」から始める（穂乃味。2026-11-02 ユーザー指示）
-    if(supportPickNeeded(_pso,_anyCin,_plBlock)){app.innerHTML=supportPickHtml(_hf2||_pso.location||"");return;}
+    // 当日分を取り直している間は選ぶ画面を出さない（取り直すと「出勤中」だと分かることがある）
+    if(!_punchEntryWait&&supportPickNeeded(_pso,_anyCin,_plBlock)){app.innerHTML=supportPickHtml(_hf2||_pso.location||"");return;}
     // 打刻直前の有給確認の待ち（最大2秒）は、ボタン・顔撮影の枠を動かさず画面下に重ねて出す
     //（押しても _punchSaving で受け付けない）。枠を消すと顔撮影のプレビューが止まるため。
     var _plCheckHtml=_plChecking
@@ -6732,7 +6801,7 @@ function _renderInner(){
       ?'<div style="margin:0 0 10px;padding:12px;background:#eff6ff;border:1px solid #93c5fd;border-radius:6px;text-align:center;font-size:1rem;font-weight:700;color:#1e40af;line-height:1.5;">'+esc(PUNCH_LEAVE_MSG)+'</div>'+_plCheckHtml
       :_plCheckHtml+(_recWait
       ?'<div style="margin:0 0 10px;padding:9px 12px;background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;text-align:center;font-size:.85rem;font-weight:700;color:#475569;">本日の打刻状態を確認しています…</div>'
-      :(recordsStale
+      :((recordsStale||_punchEntryFail)
         ?'<div style="margin:0 0 10px;padding:9px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;text-align:center;font-size:.83rem;font-weight:700;color:#92400e;line-height:1.5;">⚠ 最新の打刻状態を取得できていません<div style="font-weight:400;font-size:.76rem;margin-top:2px;">この端末の記録で表示しています。他の端末で打刻済みでないかご確認ください。</div></div>'
         :''));
     var worked=toHM(calcMs(tr));
@@ -11555,7 +11624,7 @@ function mdocScheduleSync(days){
 // 管理画面と同じ当日分だけ（date 索引）。対象施設の端末・対象施設のスタッフを選んでいる端末だけで動く。
 // ★ 打刻の保存中・確認画面の表示中は取り直さない。再描画もしない（入力中の PIN・確認画面を壊さない。判定は打刻時に records を読む）。
 function mdocPollToday(){
-  if(!mdocActive()||!recordsReady||_mdocPolling||_punchSaving||savingCount!==0)return;
+  if(!mdocActive()||!recordsReady||_mdocPolling||_punchSaving||savingCount!==0||_punchEntryWait)return; // 打刻画面へ入るときの取り直しと重ねない
   var so=staffName?((staffList||[]).find(function(x){return x&&x.name===staffName;})||{}):{};
   if(!mdocFacilityOn(facilityName)&&!mdocFacilityOn(so.location))return;
   if(document.querySelector(".mdoc-ov"))return;
@@ -12132,7 +12201,7 @@ function doPunch(type){
   // A. 既存チェック
   if(!tokenValid)return;
   // ★ サーバの当日打刻を受け取る前は打刻させない（二重打刻防止。ボタンの disabled と二重化）
-  if(!recordsReady&&writePolicy==="full"){
+  if((!recordsReady||_punchEntryWait)&&writePolicy==="full"){
     showAlert("本日の打刻状態を確認しています。\n\n数秒お待ちのうえ、もう一度押してください。");
     return;
   }
@@ -12319,7 +12388,7 @@ function doFacilityChange(toFac){
   if(!tokenValid)return;
   if(viewerMode){console.warn("[viewerMode] write blocked");return;}
   // ★ 打刻と同じ理由でサーバの当日打刻を受け取る前は実行しない（経路＝支給額に直結する）
-  if(!recordsReady&&writePolicy==="full"){
+  if((!recordsReady||_punchEntryWait)&&writePolicy==="full"){
     showAlert("本日の打刻状態を確認しています。\n\n数秒お待ちのうえ、もう一度お試しください。");
     return;
   }
@@ -13124,6 +13193,7 @@ function sysTenantPinOpen(id){
 //   そのため打刻画面へ入るには認証サーバ（Vercel）への接続が要る（オフラインでの新規ログインは従来どおり不可）。
 var staffPinChecking=false;
 function _tenantStaffPinFail(msg){
+  punchEntryDropPrefetch(); // 認証に失敗したら、PINと同時に読み始めた当日分は使わない
   staffPinChecking=false;staffPinError=true;staffPinInput="";staffPinConfirm="";
   if(msg)showAlert(msg);
   render();
@@ -13131,6 +13201,7 @@ function _tenantStaffPinFail(msg){
 async function tenantStaffLogin(){
   if(staffPinChecking)return;
   staffPinChecking=true;render();
+  punchEntryPrefetch(); // 当日分を PIN の確認と同時に読み始める（打刻画面へ入るときに使う）
   var nm=staffName,pin=String(staffPinInput);
   var tok="";try{tok=await getAuthToken();}catch(e){tok="";}
   // ★ 施設端末トークンが無い＝サーバに届いていない。「PINが違います」と表示しない。
@@ -13159,9 +13230,11 @@ async function tenantStaffRegister(){
       :"PINを登録できませんでした。通信状態を確認して、もう一度お試しください。");
   }
   staffPins[nm]={set:true};
+  punchEntryPrefetch(); // 当日分をログインと同時に読み始める
   var r=await establishSessionEx("staff",{idToken:tok,staffName:nm,pin:pin,deviceId:_authDeviceId},12000);
   staffPinChecking=false;
   if(r&&r.ok){staffPinError=false;_elevatePromise=Promise.resolve(true);screen="punch";render();return;}
+  punchEntryDropPrefetch(); // ログインできなかったので、同時に読み始めた分は使わない
   screen="staffPin";staffPinInput="";render();
   showAlert("PINを登録しました。もう一度PINを入力してください。");
 }

@@ -187,7 +187,7 @@ const pollTests = (async () => {
   const mk = (o) => {
     const c = makeClient({ facilityName: o.fac === undefined ? FAC : o.fac, records: o.records || [] });
     c.__fetched = 0; c.__merged = null;
-    c.recordsReady = o.ready !== false; c._punchSaving = !!o.saving; c.savingCount = 0;
+    c.recordsReady = o.ready !== false; c._punchSaving = !!o.saving; c.savingCount = 0; c._punchEntryWait = !!o.entryWait;
     c.staffName = o.staff || null; c.staffList = o.staffList || [];
     c.document = { querySelector: () => (o.overlay ? {} : null) };
     c.recToday = () => D;
@@ -210,6 +210,9 @@ const pollTests = (async () => {
     const c3 = mk({ fac: "他施設" });
     c3.mdocPollToday(); await tick();
     check("対象外の施設の端末では通信しない", c3.__fetched === 0);
+    const c3b = mk({ entryWait: true });
+    c3b.mdocPollToday(); await tick();
+    check("打刻画面へ入るときの取り直しの間は重ねて取らない", c3b.__fetched === 0);
     const c4 = mk({ fac: "", staff: "山田", staffList: [{ name: "山田", location: FAC }] });
     c4.mdocPollToday(); await tick();
     check("施設リンクの無い端末でも対象施設のスタッフを選んでいれば取り直す", c4.__fetched === 1);
@@ -218,7 +221,7 @@ const pollTests = (async () => {
     const c7 = mk({ ready: false }); c7.mdocPollToday(); await tick();
     check("打刻の保存中・確認画面の表示中・起動時の取得前は取り直さない", c5.__fetched + c6.__fetched + c7.__fetched === 0);
     const c8 = makeClient({ tenant: "mantel", facilityName: FAC });
-    c8.__f = 0; c8.recordsReady = true; c8._punchSaving = false; c8.savingCount = 0; c8.staffName = null;
+    c8.__f = 0; c8.recordsReady = true; c8._punchSaving = false; c8.savingCount = 0; c8._punchEntryWait = false; c8.staffName = null;
     c8.document = { querySelector: () => null }; c8.recToday = () => D; c8.fetchRecordsRange = () => { c8.__f++; return Promise.resolve({}); };
     c8.mdocPollToday(); await tick();
     check("穂乃味以外では取り直さない", c8.__f === 0);
