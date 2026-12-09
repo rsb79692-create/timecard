@@ -4,7 +4,8 @@
  * 管理者URLトークン（?admin=<token>）を変更する。
  *
  * 入力 : { idToken, adminToken }   … adminToken は英数字と _ - のみ、4〜128文字の生トークン
- * 出力 : { ok: true }
+ * 出力 : { ok: true, customToken }   … 変更で自分のセッションも失効するため、同じ立場（社長／システム管理者）で張り直すトークン
+ * ★ 変更できるのは社長（代表管理者）だけ
  * 失敗 : 400 bad_request / 401 invalid_credentials / 403 forbidden(session_revoked 含む) /
  *        500 server_error（置換の読み戻し検証に失敗）/ 503 not_ready
  *
@@ -32,6 +33,7 @@ const H = require("../_lib/http");
 const G = require("../_lib/google");
 const S = require("../_lib/secrets");
 const T = require("../_lib/tenant");
+const A = require("../_lib/audit");
 
 const MIN_MS = 150;
 
@@ -84,6 +86,13 @@ module.exports = T.handler(async function handler(req, res) {
       return H.fail(res, 403, "session_revoked");
     }
 
+    const actor = S.adminActor(claims);
+    if (!actor.owner) {
+      await H.withMinDuration(startedAt, MIN_MS);
+      return H.fail(res, 403, "owner_only");
+    }
+    A.enter(Object.assign(actor, { target: "管理者URL" }));
+
     // 現行アプリと同じ sha256("honomi_pin_v1:"+token)。
     const h = S.legacyHash(adminToken);
     const prefix = G.dataPathPrefix();
@@ -116,8 +125,11 @@ module.exports = T.handler(async function handler(req, res) {
       return H.fail(res, 500, "server_error");
     }
 
+    const sys = claims.sa === true;
+    const customToken = G.createCustomToken(T.uid("a", sys ? "sys" : "main"),
+      T.decorateClaims(Object.assign({ r: "a", at: now, cv: 1 }, sys ? { sa: true } : { ow: true }), "a"));
     await H.withMinDuration(startedAt, MIN_MS);
-    return res.status(200).json({ ok: true });
+    return res.status(200).json({ ok: true, customToken: customToken });
   } catch (e) {
     console.error("[auth/admin-token-set]", cid, e && e.message);
     await H.withMinDuration(startedAt, MIN_MS);

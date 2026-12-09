@@ -16,6 +16,7 @@
 const https = require("https");
 const crypto = require("crypto");
 const T = require("./tenant");
+const A = require("./audit");
 
 const IDENTITY_TOOLKIT_AUD =
   "https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit";
@@ -131,9 +132,18 @@ function httpRequest(url, options, body) {
         headers: (options && options.headers) || {},
       },
       function (res) {
-        let data = "";
-        res.on("data", function (c) { data += c; });
+        // ★ 受け取ったバイトを全部つないでから文字にする（分割の境目が日本語の途中に当たっても化けない）
+        const chunks = [];
+        let size = 0;
+        const max = (options && options.maxBytes) || Infinity;
+        res.on("data", function (c) {
+          const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
+          size += b.length;
+          if (size > max) { chunks.length = 0; const e = new Error("response too large"); reject(e); req.destroy(e); return; }
+          chunks.push(b);
+        });
         res.on("end", function () {
+          const data = Buffer.concat(chunks).toString("utf8");
           let parsed = null;
           try { parsed = data ? JSON.parse(data) : null; } catch (e) { parsed = null; }
           resolve({ status: res.statusCode, body: parsed, raw: data });
@@ -193,8 +203,11 @@ async function getDbAccessToken() {
 // ===== RTDB REST（Admin権限。Rules を迂回する）=====
 
 async function dbRequest(path, method, payload) {
-  const token = await getDbAccessToken();
   const p = String(path).replace(/^\/+/, "");
+  // ★ 管理者の操作中（audit.js の enter）の書き込みは、履歴と1回の更新で書く。ここを通らない書き込みを作らない。
+  const actx = method === "GET" ? null : A.peek();
+  if (actx && !A.skipped(p)) return commitAudited(writesOf(p, method, payload), actx);
+  const token = await getDbAccessToken();
   // "authz"（認証マテリアル）と "ratelimit"（レート制限カウンタ）はルート直下に置く。
   // どちらも /honomi の外＝ルール未定義のデフォルト拒否領域。それ以外は業務データ（/honomi）配下。
   // ★ "mileage"（移動距離申請）も同じ理由でルート直下。/honomi 配下へ置くと
@@ -226,9 +239,19 @@ function dbUrlFor(p) {
   const mapped = T.mapPath(p);
   if (mapped === null) {
     const base = /^(authz|ratelimit|mileage|devmon)(\/|$)/.test(p) ? dbRootBase() : dbUrlBase();
-    return base + "/" + p + ".json";
+    return base + "/" + encPath(p) + ".json";
   }
-  return dbRootBase() + "/" + mapped + ".json";
+  return dbRootBase() + "/" + encPath(mapped) + ".json";
+}
+/**
+ * パスを区切りごとに符号化する。★ URL へ入れるパスは必ずここを通す。
+ * 氏名などの値に「%2e%2e」「\」「?」が混ざると、符号化しない URL では別の場所を指してしまう。
+ */
+function encPath(abs) {
+  return String(abs).split("/").map(function (s) {
+    if (!s || s === "." || s === "..") throw notWritten(new Error("unsafe db path"));
+    return encodeURIComponent(s);
+  }).join("/");
 }
 
 /**
@@ -237,8 +260,13 @@ function dbUrlFor(p) {
  * @returns {Promise<boolean>} 書けたら true。既に値があれば false（HTTP 412）。
  */
 async function dbPutIfAbsent(path, value) {
-  const token = await getDbAccessToken();
   const p = String(path).replace(/^\/+/, "");
+  const actx = A.peek();
+  if (actx && !A.skipped(p)) return putIfAbsentAudited(p, value, actx);
+  return putIfAbsentRaw(p, value);
+}
+async function putIfAbsentRaw(p, value) {
+  const token = await getDbAccessToken();
   const bodyStr = JSON.stringify(value);
   const res = await httpRequest(dbUrlFor(p), {
     method: "PUT",
@@ -322,6 +350,13 @@ async function dbPatchRoot(map) {
   // ★ 新会社では各キーを /tenants/{cid}/… と /srv/{cid}/… へ写す（穂乃味は恒等写像）。
   //   検査（上）は写像の前に行う。呼び出し側が渡してよい形は会社によらず同じ。
   const prefix = dataPathPrefix();
+  const actx = A.peek();
+  if (actx) {
+    return commitAudited(keys.map(function (k) {
+      const rel = k.split("/")[0] === prefix ? k.split("/").slice(1).join("/") : k;
+      return { rel: rel, after: map[k] };
+    }), actx);
+  }
   const mappedMap = {};
   for (const k of keys) mappedMap[T.mapRootKey(k, prefix)] = map[k];
   const token = await getDbAccessToken();
@@ -343,6 +378,191 @@ async function dbPatchRoot(map) {
     throw new Error("rtdb multi-path update failed: HTTP " + res.status);
   }
   return res.body;
+}
+
+// ===== 管理者の操作履歴（audit.js）=====
+// ★ データと履歴を、ルートへの1回の多パス更新で書く（RTDB は全パス成功か全パス失敗）。
+// ★ 変更前の値を読めないときは書かない（履歴の無い変更を作らない）。
+
+/** 会社の中の相対パス → ルートからの絶対パス（dbUrlFor と同じ規則） */
+function absOf(rel) {
+  if (/^tenantReg\//.test(rel)) return rel;
+  const mapped = T.mapPath(rel);
+  if (mapped !== null) return mapped;
+  return /^(authz|ratelimit|mileage|devmon)(\/|$)/.test(rel) ? rel : dataPathPrefix() + "/" + rel;
+}
+function writesOf(p, method, payload) {
+  if (method === "PATCH") {
+    return Object.keys(payload || {}).map(function (k) { return { rel: p + "/" + k, after: payload[k], rowRel: p }; });
+  }
+  return [{ rel: p, after: payload === undefined ? null : payload }];
+}
+async function rawGet(abs, query, maxBytes) {
+  const token = await getDbAccessToken();
+  const res = await httpRequest(dbRootBase() + "/" + encPath(abs) + ".json" + (query || ""),
+    { method: "GET", headers: { Authorization: "Bearer " + token }, maxBytes: maxBytes });
+  if (res.status !== 200) throw notWritten(new Error("rtdb GET failed: HTTP " + res.status));
+  return res.body;
+}
+/** 「サーバには何も書いていない」と言い切れる失敗に印を付ける（画面が控えへ戻してよいかの判断に使う） */
+function notWritten(e) { e.written = false; return e; }
+
+// 1件（打刻1件・従業員1人など）の深さ。部分更新でも1件ぶんを読み、だれの・どの施設のデータかを履歴に残す
+const ROW_DEPTH = { master: 3, tc5_staff_notifications: 3, tc5_meal_confirmations: 3, config: 2 };
+// 同じノードへの更新がこれより多ければ、1件ずつでなくノードを1回で読む（打刻は全体が大きいので多めまで1件ずつ）
+const NODE_READ_MIN = 20, RECORDS_READ_MIN = 300, READ_PARALLEL = 20;
+function rowOf(w) {
+  const seg = w.rel.split("/");
+  // 移動距離の申請は、項目ごとの更新でも申請1件（月・社員・申請ID）ぶんを1回で読む
+  if (seg[0] === "mileage" && seg[1] === "requests") return seg.slice(0, 5).join("/");
+  if (/^(authz|mileage|devmon|tenantReg)$/.test(seg[0])) return w.rowRel || w.rel;
+  return seg.slice(0, Math.min(seg.length, ROW_DEPTH[seg[0]] || 2)).join("/");
+}
+function walk(v, segs) {
+  for (const s of segs) {
+    if (v === null || typeof v !== "object" || !Object.prototype.hasOwnProperty.call(v, s)) return null;
+    v = v[s];
+  }
+  return v === undefined ? null : v;
+}
+/** staffP … tc5_staff 全体の読み取り（従業員の特定にも使うので、同じ更新の中で二度読まない） */
+async function loadBefore(writes, staffP) {
+  const rows = new Map(), perNode = new Map();
+  for (const w of writes) {
+    w.row_ = rowOf(w);
+    if (rows.has(w.row_)) continue;
+    rows.set(w.row_, null);
+    const node = w.row_.split("/").slice(0, /^mileage\/requests\//.test(w.row_) ? 4 : /^(master|mileage|devmon)\//.test(w.row_) ? 2 : 1).join("/");
+    if (!perNode.has(node)) perNode.set(node, []);
+    perNode.get(node).push(w.row_);
+  }
+  await Promise.all([...perNode].map(async function (e) {
+    const node = e[0], list = e[1];
+    if (node === "tc5_staff" || (list.length > (node === "tc5_records" ? RECORDS_READ_MIN : NODE_READ_MIN) && !/^(authz|tenantReg)$/.test(node))) {
+      const all = await (node === "tc5_staff" ? staffP : rawGet(absOf(node)));
+      for (const r of list) rows.set(r, walk(all, r.split("/").slice(node.split("/").length)));
+    } else {
+      for (let i = 0; i < list.length; i += READ_PARALLEL) {
+        await Promise.all(list.slice(i, i + READ_PARALLEL).map(async function (r) { rows.set(r, await rawGet(absOf(r))); }));
+      }
+    }
+  }));
+  // 同じ1件への複数の更新（項目ごとの PATCH）を、1件の変更前・変更後にまとめる
+  const out = new Map();
+  for (const w of writes) {
+    if (!out.has(w.row_)) {
+      const b = rows.get(w.row_);
+      out.set(w.row_, { rel: w.row_, before: b, after: b === null ? null : JSON.parse(JSON.stringify(b)) });
+    }
+    const o = out.get(w.row_), rest = w.rel.split("/").slice(w.row_.split("/").length);
+    o.after = withAt(o.after, rest, w.after === undefined ? null : w.after);
+  }
+  return [...out.values()];
+}
+/** v の中の segs の位置を val にしたものを返す（途中が無ければ作る） */
+function withAt(v, segs, val) {
+  if (!segs.length) return val;
+  const o = v !== null && typeof v === "object" ? v : {};
+  const cur = Object.prototype.hasOwnProperty.call(o, segs[0]) ? o[segs[0]] : null;
+  Object.defineProperty(o, segs[0], { value: withAt(cur, segs.slice(1), val), enumerable: true, configurable: true, writable: true });
+  return o;
+}
+/** 履歴の1件を組み立てる。変化が無ければ null */
+async function prepareEntry(writes, ctx) {
+  const staffP = rawGet(absOf("tc5_staff"));
+  const [full, staffRaw] = await Promise.all([loadBefore(writes, staffP), staffP]);
+  // 一覧の添字で書く従業員・施設は、その行がまだ画面で見ていた人・施設かをここで確かめる（違えば書かない）
+  for (const w of full) {
+    if (!ctx.expect || !Object.prototype.hasOwnProperty.call(ctx.expect, w.rel)) continue;
+    if (!w.before || w.before.name !== ctx.expect[w.rel]) { const e = new Error("row changed"); e.conflict = true; throw e; }
+  }
+  const now = Date.now();
+  const entry = A.buildEntry(ctx, full, A.staffIndex(staffRaw), now);
+  return entry ? { key: "audit/" + T.current().id + "/" + A.newKey(now), entry: entry } : null;
+}
+async function patchRootRaw(map) {
+  const token = await getDbAccessToken();
+  const bodyStr = JSON.stringify(map);
+  const res = await httpRequest(dbRootBase() + "/.json?print=silent", {
+    method: "PATCH",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(bodyStr) },
+  }, bodyStr);
+  if (res.status < 200 || res.status >= 300) {
+    const e = new Error("rtdb audited update failed: HTTP " + res.status);
+    if (res.status < 500) notWritten(e);
+    e.upstream = res.status;
+    throw e;
+  }
+}
+async function commitAudited(writes, ctx) {
+  for (const w of writes) {
+    if (!w.rel || w.rel.split("/").some(function (s) { return !s; })) throw notWritten(new Error("unsafe audited path"));
+  }
+  const target = writes.filter(function (w) { return !A.skipped(w.rel); });
+  const map = {};
+  for (const w of writes) if (A.skipped(w.rel)) map[absOf(w.rel)] = w.after;
+  let made = null;
+  try { made = target.length ? await prepareEntry(target, ctx) : null; } catch (e) { throw notWritten(e); }
+  // ★ 変化が無ければ業務データへは書かない（読んだ後に他の人が変えた内容を、履歴なしで上書きしないため）
+  if (made) {
+    for (const w of target) map[absOf(w.rel)] = w.after;
+    map[made.key] = made.entry;
+  }
+  if (Object.keys(map).length) {
+    try { await patchRootRaw(map); } catch (e) {
+      // 応答が返らなかったときは、同じ更新で書いた履歴が在るかで結果を確かめる（在れば保存済み、無ければ未保存）
+      if (e.written === false || !made) throw e;
+      const saved = await rawGet(made.key + "/at").catch(function () { return undefined; });
+      if (!saved) throw e; // 遅れて適用されることがあるので「未保存」とは断定しない
+    }
+  }
+  return { ok: true };
+}
+/**
+ * 「無ければ書く」は多パス更新に条件を付けられないため、履歴を先に書いてから条件付きで書く。
+ * 履歴の res: pending（結果未確認）→ ok（保存した）／ conflict（先に使われていて保存しなかった）
+ */
+async function putIfAbsentAudited(p, value, ctx) {
+  let made;
+  try {
+    made = await prepareEntry([{ rel: p, after: value }], ctx);
+    // 同じ値が既にある＝保存済み。従来どおり「既に値がある」を返す
+    if (!made) return false;
+    made.entry.res = "pending";
+    await patchRootRaw({ [made.key]: made.entry });
+  } catch (e) { throw notWritten(e); }
+  const ok = await putIfAbsentRaw(p, value);
+  await patchRootRaw({ [made.key + "/res"]: ok ? "ok" : "conflict" })
+    .catch(function (e) { console.error("[audit] result mark failed", e && e.message); });
+  return ok;
+}
+/** 履歴だけを1件残す（データを変えない操作。PIN の確認など） */
+async function auditNote(ctx, op, staffName) {
+  const now = Date.now();
+  const idx = A.staffIndex(await rawGet(absOf("tc5_staff")));
+  const s = staffName ? idx.byName.get(staffName) : null;
+  await patchRootRaw({ ["audit/" + T.current().id + "/" + A.newKey(now)]: {
+    at: now, aid: ctx.aid, an: ctx.name, ops: [op], st: staffName ? [staffName] : [], fc: s && s.location ? [s.location] : [],
+    dt: [], rs: "", n: 0, ch: "[]",
+  } });
+}
+/** ログインの失敗が続いたことを残す（だれかは分からない） */
+async function auditLoginFail(count, actor) {
+  const now = Date.now();
+  await patchRootRaw({ ["audit/" + T.current().id + "/" + A.newKey(now)]: {
+    at: now, aid: actor ? actor.aid : "unknown", an: actor ? actor.name : "（不明）", ops: ["login_fail"], st: [], fc: [], dt: [], rs: "", tg: count + "回", n: 0, ch: "[]",
+  } });
+}
+/** 履歴を1件だけ読む（いまの会社の分だけ） */
+function auditOne(key) { return rawGet("audit/" + T.current().id + "/" + key); }
+const AUDIT_READ_MAX = 20 * 1024 * 1024;
+/** 履歴を新しい順に最大 limit 件読む（いまの会社の分だけ）。startKey 以上・endKey 以下 */
+async function auditRange(startKey, endKey, limit) {
+  const q = "?orderBy=" + encodeURIComponent('"$key"') + "&startAt=" + encodeURIComponent(JSON.stringify(startKey))
+    + "&endAt=" + encodeURIComponent(JSON.stringify(endKey)) + "&limitToLast=" + limit;
+  // 大きすぎる応答は途中で打ち切る（呼び出し側が件数を減らして読み直す）。2件までなら必ず読む
+  const v = await rawGet("audit/" + T.current().id, q, limit > 2 ? AUDIT_READ_MAX : undefined);
+  return Object.keys(v || {}).sort().reverse().map(function (k) { return Object.assign({ key: k }, v[k]); });
 }
 
 /** RTDB のサーバー値インクリメント。同時実行でも失われない原子的カウンタ。 */
@@ -482,6 +702,13 @@ async function tenantRegAll() {
 async function tenantRegSetActive(cid, active, by) {
   const t = T.get(cid);
   if (!t || t.system) throw new Error("tenant not switchable");
+  const actx = A.peek();
+  if (actx) {
+    await commitAudited(writesOf("tenantReg/" + t.id, "PATCH",
+      { active: active === true, updatedAt: Date.now(), updatedBy: String(by || "").slice(0, 64) }), actx);
+    _activeCache.delete(t.id);
+    return true;
+  }
   const token = await getDbAccessToken();
   const bodyStr = JSON.stringify({ active: active === true, updatedAt: Date.now(), updatedBy: String(by || "").slice(0, 64) });
   const res = await httpRequest(dbRootBase() + "/tenantReg/" + t.id + ".json", {
@@ -505,6 +732,11 @@ module.exports = {
   dbIncrement,
   dbPatchRoot,
   dataPathPrefix,
+  commitAudited,
+  auditNote,
+  auditRange,
+  auditOne,
+  auditLoginFail,
   httpRequest,
   tenantActive,
   tenantRegAll,

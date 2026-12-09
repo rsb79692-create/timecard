@@ -3,7 +3,8 @@
   "private": true,
   "description": "Firebase エミュレータで database.rules.json / storage.rules の会社間分離を検証する（本番へは一切接続しない）",
   "scripts": {
-    "test": "firebase emulators:exec --only database,storage --project demo-timecard-rules \"node rules.test.js\""
+    "test": "firebase emulators:exec --only database,storage --project demo-timecard-rules \"node rules.test.js\"",
+    "test:admin-audit": "firebase emulators:exec --only database --project demo-timecard-rules \"node admin-audit.test.js\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^4.0.1",

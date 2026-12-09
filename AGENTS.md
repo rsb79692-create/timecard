@@ -33,7 +33,7 @@
 - 手順は必ず「本番の現行ルールを取得 → 既存キーを保持してマージ → deploy → 取り直して照合」。**両リポジトリの内容を一致させ、片方だけを編集しない。**
   honomi-board 側から deploy する場合も同じで、repo 内のファイルが本番と一致していると前提せず、必ず本番を取り直して照合・マージする（旧記載: `docs/records/2026-09-26-honomi-board-rules-sync-note.md`）。
 - トップレベルの持ち主: `honomi`（timecard）／`rooms` `members` `config` `field` `shares` `shareKeys` `guestOf`（honomi-board）／
-  `tenants` `srv` `tenantReg`（マルチテナント）／`authz` `ratelimit` `mileage` `devmon` `morningNotify`（ルール未定義＝デフォルト拒否。Admin SDK 専用）。
+  `tenants` `srv` `tenantReg`（マルチテナント）／`audit` `authz` `ratelimit` `mileage` `devmon` `morningNotify`（ルール未定義＝デフォルト拒否。Admin SDK 専用）。
 - `/honomi` は `auth != null` ではない。**起動面**（匿名可: `tc5_staff` `tc5_pins` `tc5_records` `tc_master_depts` `master/locations` の読み、`tc5_records` の書き）と
   **役割つき**（`auth.token.r` と期限 `sx`）に分かれる。役割つきの領域を読む前は `afterElevation()` で昇格を待つ。
 - 匿名認証は打刻の起動経路なので**無効化しない**。`tc5_pins` の平文 PIN が匿名で読める穴は未解消（次に直す箇所）。
@@ -67,6 +67,7 @@
 | 管理者URLトークン・管理者PINの設定状態 | [`qa-tests.md`](docs/features/qa-tests.md) | `node scripts/test-admin-token-state.js` |
 | 打刻と月次書類の連携（穂乃味専用） | [`monthly-docs.md`](docs/features/monthly-docs.md) | `node scripts/test-monthly-docs.js` |
 | 管理者による労務士画面の見え方の確認 | [`records-range.md`](docs/features/records-range.md) | `node scripts/test-viewer-preview.js` |
+| 管理者の個人識別・操作履歴（社長専用画面） | [`admin-audit.md`](docs/features/admin-audit.md) | `node scripts/test-admin-audit.js` / `node scripts/test-admin-audit-rules.js`（画面変更時は `tests/visual/admin-audit.js`） |
 | 月次精査完了の状態 API（`GET /api/review-status`・自動送信タスク用） | [`review-status-api.md`](docs/features/review-status-api.md) | `node scripts/test-review-status.js` |
 
 テストはすべて依存パッケージなし・送信なし・本番データ非アクセス。**テスト件数は増減するため固定値を規範にしない。**
@@ -81,7 +82,7 @@
 - 打刻は **IndexedDB へ保存成功してから**画面を打刻済みにし、送信は結果を待たない。保存失敗は打刻失敗とし、localStorage やサーバ直送へフォールバックしない。
 - 送信は `/tc5_records/{eventId}.json` への **PUT**。**POST（push）で採番させない。再送で `eventId` を採り直さない。** 打刻時刻（`timestamp`/`time`/`date`）は再送で変えない。
 - サーバから `tc5_records` を取り直すときは必ず `punchOutboxMergeInto()`（`mergeRecordsRange()` 経由を含む）を通す。`records=arr` の全置換をしない。
-- `punchOutboxEnabled()`（`writePolicy==="full" && !viewerMode`）の境界を緩めない。PIN 未取得（`staffPinsLoaded` 偽）のまま PIN 新規登録へ進めない（`tc5_pins` の全体 PUT で他人の PIN が消える）。
+- `punchOutboxEnabled()`（`writePolicy==="full" && !viewerMode`）の境界を緩めない。PIN 未取得（`staffPinsLoaded` 偽）のまま PIN 新規登録へ進めない（登録済みの PIN を上書きしうる）。
 - 打刻画面は打刻後 `PUNCH_AUTO_HOME_MS`・放置 `PUNCH_IDLE_HOME_MS` で `goHome()` へ戻し前の人の名前・入力を残さない（2026-11-20 春木で前の人の画面で退勤が押されたため）。確認画面・保存中は待つ。
 - 承認済み有給の日の本人打刻は `_execPunch` で端末保存の**前**に止める。判定は `plBuildLeaveHistory` を使い別実装にしない。管理者修正には掛けない。
 
@@ -91,7 +92,7 @@
 - 未取得の期間を「0件」と断定しない（`recordsMonthKnown()` の判定順・`recordsOperationStartMonth()` と `recordsOldestMonth()` の使い分けを変えない）。承認漏れは集計確定まで「集計中」を表示し続ける。
 - 過去分スキャンは「完了 → 即連鎖」、同時取得 `HISTORY_CONCURRENCY` は 1（実測なしで上げない）。停滞時の逃げ道は表示用・過去分の両方に置く。追い越された古い応答は捨てる。
 - `sw.js` を変えたら必ず **`CACHE_NAME` を上げる**。Cache Storage へ入れるのは配信物（app shell と `OFFLINE_URLS`）だけ。Firebase・認証・`/api/*` はキャッシュしない。キャッシュキーは `/timecard/` に正規化する。
-- `tc5_approvals` の読み取りだけを月に絞らない（`saveApprovals()` がノード全体 PUT のため他月の承認が消える）。
+- 承認は変えたキーだけを書く（`saveApprovals(keys)`）。`tc5_approvals` を全体 PUT しない（ほかの管理者・他月の承認が消える）。
 
 **移動距離申請（`mileage.md`）**
 - データは `/mileage`（ルート直下・ルール未定義）に置き、`/honomi` に置かない。読み書きは `POST /api/mileage` だけ。
@@ -109,6 +110,10 @@
 **管理者の勤怠編集（`admin-attendance-edit.md`）**
 - 未取得の月（`recordsMonthKnown(selMonth)` 偽）と当日より後の日は、未打刻セルを編集させない（重複ノードで実働時間が変わる）。既定の休憩控除を実装で足さない。
 - 時刻の保存は `adminApplyTimeEdit()` の1か所（候補ボタン・まとめ画面・時刻セル共通）。未打刻の出勤・退勤を埋めるときだけ理由を自動で「打刻漏れ」にする。
+
+**管理者の操作履歴（`admin-audit.md`）**
+- 管理者の書き込みは `authFetch` から `/api/admin-write` を通し、データと履歴を1回の更新で書く。履歴を残さない保存経路・履歴を変える API を作らない。操作者はサーバが決める。
+- 履歴 `/audit` と名簿 `authz/admins` に Rules を足さない。PIN・トークンの値を履歴へ残さない。直接書き込みを止める Rules は未適用で、適用は全端末が新しい版になってから。
 
 **朝出勤確認 LINE 通知（`main-features-and-morning-check.md`）**
 - 施設ごとの判定時刻の正本は `scripts/morning-check.js` の `LATE_CHECK_FACILITIES`（コード側）。**施設マスタ側に持たせない。** `morning-check.js` と `index.html` の同名 `DEFAULT_FACILITIES` を同期しない。
@@ -130,7 +135,7 @@
 - 状態の既定値を `inside` にしない。判定できていない端末を「監視中」と表示しない。持ち出し検知は送信成功後に確定を書く（取り逃しより重複を選ぶ）。確定には範囲外の観測2回（`MIN_OUTSIDE_HITS`）を要し、範囲外は誤差を全部差し引いても外のときだけ（1回の位置の飛びで通知しない）。
 - 端末 API（`api/device-report.js`）は CORS 応答ヘッダを返さず Cookie を使わない。管理 API（`api/device.js`）と1本にまとめない。レート制限のキーを本文の `deviceId` にしない（IP 単位）。`devicewatch/App.js` を JSX にしない。
 - 定期実行 `action:"sweep"` の鍵照合はレート制限より前に置き、鍵は32文字以上を強制する。判定は `runSweep` だけに置く。保険の経路（端末報告時・管理画面表示時）を外さない。不正な本文は 500 でなく 400 `bad_json` とし、指紋に本文の内容を含めない。
-- Vercel の Serverless Function は 13 本（2026-11-25 `api/review-status.js` を追加。チームは Pro プランで Hobby の12本の上限は掛からない。2026-11-25 `vercel teams ls`・`vercel project inspect timecard` で確認）。
+- Vercel の Serverless Function は 15 本（チームは Pro プランで Hobby の12本の上限は掛からない。2026-11-25 `vercel teams ls`・`vercel project inspect timecard` で確認）。
 
 **打刻と月次書類の連携（`monthly-docs.md`）**
 - 穂乃味（会社ID `honomi` かつ機能フラグ `monthlyDocs`）専用。画面・API 入口・月次書類 DB の3層で判定し、他社の打刻経路では通信も判定もしない。

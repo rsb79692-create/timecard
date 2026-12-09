@@ -694,7 +694,7 @@ console.log("\n[8] 管理者の出勤・退勤修正と同時承認");
 function runRaceTests() {
   console.log("\n[9] 保存中の多重操作：画面とサーバの一致");
   const SAVE_REGION = slice("// ===== ADMIN-APPROVE-SAVE-BEGIN =====", "// ===== ADMIN-APPROVE-SAVE-END =====");
-  const SAVE_APPROVALS = slice("function saveApprovals(approvalsObj) {", "\n// ===== tc5_correction_requests 書込ヘルパー =====");
+  const SAVE_APPROVALS = slice("function saveApprovals(keys) {", "\n// ===== tc5_correction_requests 書込ヘルパー =====");
   const clone = function (o) { return JSON.parse(JSON.stringify(o)); };
   const TSX = function (d, t) { return new Date(d + "T" + t + ":00+09:00").toISOString(); };
   const flush = async function () { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); };
@@ -731,10 +731,15 @@ function runRaceTests() {
       },
       authFetch: function (url, o) {
         o = o || {};
-        if (o.method === "PATCH") return new Promise(function (res, rej) { pending.push({ body: JSON.parse(o.body), res: res, rej: rej }); });
-        if (o.method === "PUT" && /\/tc5_approvals\.json$/.test(url)) {
-          const b = JSON.parse(o.body); server.approvals = clone(b); w.puts.push(b); return Promise.resolve({ ok: true });
+        // 承認の保存は変えたキーだけの PATCH（ノード全体の PUT をしない）
+        if (o.method === "PATCH" && /\/tc5_approvals\.json$/.test(url)) {
+          const b = JSON.parse(o.body); w.puts.push(b);
+          if (w.putFail) return Promise.resolve({ ok: false, status: 502 });
+          const put = function () { Object.keys(b).forEach(function (k) { if (b[k] === null) delete server.approvals[k]; else server.approvals[k] = b[k]; }); };
+          if (w.holdPuts) return new Promise(function (res) { w.releasePut = function () { put(); res({ ok: true }); }; });
+          put(); return Promise.resolve({ ok: true });
         }
+        if (o.method === "PATCH") return new Promise(function (res, rej) { pending.push({ body: JSON.parse(o.body), res: res, rej: rej }); });
         if (!o.method && /\/tc5_approvals\.json$/.test(url)) {
           const snap = clone(server.approvals);             // 送った時点のサーバの内容
           const resp = { ok: true, json: function () { return Promise.resolve(snap); } };
@@ -866,61 +871,71 @@ function runRaceTests() {
       check("競合(e)：未確認の間は同じ日の編集を止め、再読み込みを案内する",
         !w.edit({ id: "aout", nm: A, type: "clockOut", date: D }, "15:00", "14:00") && /再読み込み/.test(w.alerts[nAlert] || ""), JSON.stringify(w.alerts.slice(nAlert)));
       await flush();
-      check("競合(e)：未確認の間は別の日の承認ボタンも止める（全体PUTで未確認のキーを書かない）",
+      check("競合(e)：未確認の間は別の日の承認ボタンも止める（承認の保存で未確認のキーを書かない）",
         w.ctx.apvApprovalBlocked("2026-09-02__" + A) === true && w.ctx.apvApprovalBlocked() === true);
       w.ctx.approvals["2026-09-03__" + B] = true;
       const nPut = w.puts.length, nA2 = w.alerts.length;
-      w.ctx.saveApprovals(w.ctx.approvals);
-      check("競合(e)：未確認の間は承認の全体PUTを書かず、後回しにもせず、その旨を表示する（黙って止めない）",
+      w.ctx.saveApprovals(["2026-09-03__" + B]);
+      check("競合(e)：未確認の間は承認の保存を書かず、後回しにもせず、その旨を表示する（黙って止めない）",
         w.puts.length === nPut && w.ctx._apvPutDeferred === false && /再読み込み/.test(w.alerts[nA2] || ""), JSON.stringify(w.alerts.slice(nA2)));
       await flush();
       check("競合(e)：保存しなかった承認は画面からも戻す（画面の承認＝サーバ）",
         w.ctx.approvals["2026-09-03__" + B] === undefined && JSON.stringify(w.ctx.approvals) === JSON.stringify(w.server.approvals), JSON.stringify(w.ctx.approvals));
       check("競合(e)：別の職員の同じ日は編集できる", w.edit({ id: "", nm: B, type: "breakStart", date: D }, "−", "12:00") === true);
       await flush();
-      // 通信が戻って読み直せた → 未確認を解除し、画面をサーバへ合わせ、後回しにした全体PUTを1回書く
+      // 通信が戻って読み直せた → 未確認を解除し、画面をサーバへ合わせ、後回しにした承認の保存を1回書く
       w.reconcileFail = 0;
       w.ctx._apvRetryUnknown(); await flush();
       const c = w.consistent(A, D);
       check("競合(e)：通信が戻って読み直せたら未確認を解除し、画面とサーバが一致", !w.ctx._apvUnknown[KA] && c.ok && /ain:clockIn:06:00/.test(c.local) && c.localApproved, JSON.stringify(c));
-      check("競合(e)：確認後も古い内容で全体PUTを書かない／画面とサーバの承認が一致",
+      check("競合(e)：確認後も古い内容で承認の保存を書かない／画面とサーバの承認が一致",
         w.puts.length === nPut && JSON.stringify(w.ctx.approvals) === JSON.stringify(w.server.approvals), JSON.stringify([w.ctx.approvals, w.server.approvals]));
       check("競合(e)：読み直しでも未送信打刻のマージ（punchOutboxMergeInto）を通す", (w.outboxMerges || 0) >= 1);
       check("競合(e)：解除後は同じ日を編集できる", !!w.open({ id: "aout", nm: A, type: "clockOut", date: D }, "15:00"));
     }
-    // (e4) 保存中に別の日を承認（全体PUTを後回し）→ 通信エラーで読み直せない
-    //      → 後回しの全体PUTは書かずに取り消し、保存されていないと伝え、画面の承認をサーバへ戻す（無期限に待たない）
+    // (e4) 保存中に別の日を承認（承認の保存を後回し）→ 通信エラーで読み直せない
+    //      → 後回しの承認の保存は書かずに取り消し、保存されていないと伝え、画面の承認をサーバへ戻す（無期限に待たない）
     {
       const w = makeWorld();
       w.seed(baseDay(A, "a"), { ["2026-08-31__" + A]: true });
       w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00");
       w.ctx.approvals["2026-09-02__" + B] = true;
-      w.ctx.saveApprovals(w.ctx.approvals);
+      w.ctx.saveApprovals(["2026-09-02__" + B]);
       check("競合(e4)：保存中は別の日の承認を後回しにする", w.ctx._apvPutDeferred === true && w.puts.length === 0);
       w.reconcileFail = 100;
       w.netFail(true); await flush();
-      check("競合(e4)：読み直せなければ後回しの全体PUTを取り消し、書かない", w.ctx._apvPutDeferred === false && w.puts.length === 0);
+      check("競合(e4)：読み直せなければ後回しの承認の保存を取り消し、書かない", w.ctx._apvPutDeferred === false && w.puts.length === 0);
       check("競合(e4)：この間の承認が保存されていないことをはっきり伝える", /保存されていません/.test(w.alerts.join("")), JSON.stringify(w.alerts));
       check("競合(e4)：画面の承認をサーバへ戻す（保存していない承認を表示し続けない）",
         w.ctx.approvals["2026-09-02__" + B] === undefined && JSON.stringify(w.ctx.approvals) === JSON.stringify(w.server.approvals), JSON.stringify([w.ctx.approvals, w.server.approvals]));
       w.ctx._apvRetryUnknown(); await flush();
-      check("競合(e4)：その後の再試行でも全体PUTを書かない", w.puts.length === 0);
+      check("競合(e4)：その後の再試行でも承認の保存を書かない", w.puts.length === 0);
     }
-    // (e5) 承認の全体PUTが送信中の間は、同時保存を始めさせない（サーバで PUT が後に着いて自動承認を消さないため）
+    // (e5) 承認の送信中は、その日・その職員の編集だけを止める。続けて押した承認は1回にまとめる。ほかの管理者の承認には触れない
     {
       const w = makeWorld();
       w.seed(baseDay(A, "a"));
-      w.ctx.approvals["2026-09-02__" + A] = true;
-      w.ctx.saveApprovals(w.ctx.approvals);
-      check("全体PUT送信中：時刻セルの編集を始めさせない", !w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00") && w.pendingCount() === 0);
-      await flush();
-      check("全体PUT完了後：編集・同時保存できる", w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00") && w.pendingCount() === 1 && w.ctx._apvPutInFlight === 0);
+      w.server.approvals["2026-08-20__" + B] = true;        // 別の管理者が、この画面の取得後に承認した
+      w.holdPuts = true;
+      w.ctx.approvals[KA] = true; w.ctx.saveApprovals([KA]);
+      check("承認の送信中：その日・その職員の編集は始めさせない", !w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00") && w.pendingCount() === 0);
+      w.ctx.approvals["2026-09-02__" + A] = true; w.ctx.saveApprovals(["2026-09-02__" + A]);
+      w.ctx.approvals["2026-09-03__" + A] = true; w.ctx.saveApprovals(["2026-09-03__" + A]);
+      delete w.ctx.approvals["2026-09-03__" + A]; w.ctx.saveApprovals(["2026-09-03__" + A]);
+      check("承認の送信中：続けて押した分は重ねて送らない", w.puts.length === 1);
+      w.holdPuts = false; w.releasePut(); await flush();
+      check("承認の送信後：待っていた分を1回にまとめて、最後の状態で送る",
+        w.puts.length === 2 && JSON.stringify(w.puts[1]) === JSON.stringify({ ["2026-09-02__" + A]: true, ["2026-09-03__" + A]: null }), JSON.stringify(w.puts));
+      check("承認の保存で、ほかの管理者の承認を消さない", w.server.approvals["2026-08-20__" + B] === true && w.server.approvals[KA] === true, JSON.stringify(w.server.approvals));
+      check("承認の完了後：編集・同時保存できる", w.ctx._apvPutInFlight === 0 && w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00") && w.pendingCount() === 1);
       w.ok(); await flush();
-      const c = w.consistent(A, D);
-      check("全体PUT完了後：自動承認が残り、画面とサーバが一致", c.ok && c.localApproved && w.server.approvals["2026-09-02__" + A] === true, JSON.stringify(c));
+      check("承認の完了後：画面とサーバが一致", w.consistent(A, D).ok, JSON.stringify(w.consistent(A, D)));
+      w.putFail = true; w.ctx.approvals["2026-09-05__" + A] = true; w.ctx.saveApprovals(["2026-09-05__" + A]); await flush();
+      check("承認の保存に失敗したら伝え、保存していない承認を画面に残さない",
+        /保存に失敗/.test(w.alerts[w.alerts.length - 1] || "") && w.ctx.approvals["2026-09-05__" + A] === undefined, JSON.stringify(w.ctx.approvals));
     }
     // (e6) 同時保存の完了前に送った承認データの取得（取り直し）の応答が、完了後に届いても使わない
-    //      （書込み前の古い内容で画面の自動承認を消し、次の全体PUTでサーバからも消すのを防ぐ）
+    //      （書込み前の古い内容で画面の自動承認を消し、次の承認の保存でサーバからも消すのを防ぐ）
     {
       const w = makeWorld();
       w.seed(baseDay(A, "a"));
@@ -932,9 +947,9 @@ function runRaceTests() {
       const c = w.consistent(A, D);
       check("古い応答(e6)：保存完了前に送った取得の応答では画面の承認を戻さない", c.ok && c.localApproved && c.serverApproved, JSON.stringify(c));
       w.holdGets = false;
-      w.ctx.approvals["2026-09-02__" + A] = true;           // 続けて別の日を承認（全体PUT）
-      w.ctx.saveApprovals(w.ctx.approvals); await flush();
-      check("古い応答(e6)：続く全体PUTでも自動承認を消さない", w.server.approvals[KA] === true && w.server.approvals["2026-09-02__" + A] === true, JSON.stringify(w.server.approvals));
+      w.ctx.approvals["2026-09-02__" + A] = true;           // 続けて別の日を承認（承認の保存）
+      w.ctx.saveApprovals(["2026-09-02__" + A]); await flush();
+      check("古い応答(e6)：続く承認の保存でも自動承認を消さない", w.server.approvals[KA] === true && w.server.approvals["2026-09-02__" + A] === true, JSON.stringify(w.server.approvals));
       w.ctx._apvResyncApprovals(); await flush();           // 書込み後に送った取得の応答は使う
       check("古い応答(e6)：書込み後に送った取得の応答は反映する（画面＝サーバ）", JSON.stringify(w.ctx.approvals) === JSON.stringify(w.server.approvals));
     }
@@ -948,29 +963,29 @@ function runRaceTests() {
       w.ok(); await flush();
       check("保存後：同じ日の承認・引き戻しを再び操作できる", w.ctx.apvApprovalBlocked(KA) === false);
     }
-    // (f) 保存中に承認・一括承認（全体PUT）が押された → 保存完了後に、確定した状態で書く
+    // (f) 保存中に承認・一括承認（承認の保存）が押された → 保存完了後に、確定した状態で書く
     for (const mode of ["fail", "ok"]) {
       const w = makeWorld();
       w.seed(baseDay(A, "a"), { ["2026-08-31__" + A]: true });
       w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00");
       w.ctx.approvals["2026-09-02__" + A] = true;         // 別の日を承認ボタンで承認した
-      w.ctx.saveApprovals(w.ctx.approvals);
-      check("競合(f-" + mode + ")：保存中は承認の全体PUTを後回しにする", w.puts.length === 0 && w.ctx._apvPutDeferred === true);
+      w.ctx.saveApprovals(["2026-09-02__" + A]);
+      check("競合(f-" + mode + ")：保存中は承認の保存を後回しにする", w.puts.length === 0 && w.ctx._apvPutDeferred === true);
       if (mode === "fail") w.httpFail(); else w.ok();
       await flush();
       const c = w.consistent(A, D);
-      check("競合(f-" + mode + ")：保存完了後に全体PUTを1回だけ書く", w.puts.length === 1 && w.ctx._apvPutDeferred === false);
-      check("競合(f-" + mode + ")：全体PUTの内容は確定後の状態（別の日の承認を含み、この日は保存結果どおり）",
+      check("競合(f-" + mode + ")：保存完了後に承認の保存を1回だけ書く", w.puts.length === 1 && w.ctx._apvPutDeferred === false);
+      check("競合(f-" + mode + ")：承認の保存の内容は確定後の状態（別の日の承認を含み、この日は保存結果どおり）",
         w.server.approvals["2026-09-02__" + A] === true && w.server.approvals["2026-08-31__" + A] === true && (w.server.approvals[KA] === true) === (mode === "ok"),
         JSON.stringify(w.server.approvals));
       check("競合(f-" + mode + ")：画面とサーバが一致", c.ok && JSON.stringify(w.ctx.approvals) === JSON.stringify(w.server.approvals), JSON.stringify(c));
     }
-    // (g) 保存中でなければ承認の全体PUTは従来どおりすぐ書く（一括承認・承認ボタンの既存挙動）
+    // (g) 保存中でなければ承認の保存は従来どおりすぐ書く（一括承認・承認ボタンの既存挙動）
     {
       const w = makeWorld();
       w.ctx.approvals["2026-09-02__" + A] = true;
-      w.ctx.saveApprovals(w.ctx.approvals);
-      check("通常時：承認の全体PUTはすぐ書く", w.puts.length === 1 && w.server.approvals["2026-09-02__" + A] === true);
+      w.ctx.saveApprovals(["2026-09-02__" + A]);
+      check("通常時：承認の保存はすぐ書く", w.puts.length === 1 && w.server.approvals["2026-09-02__" + A] === true);
     }
     // (h) 同じ日を続けて編集（1回目成功→2回目成功）も一致
     {
@@ -979,7 +994,7 @@ function runRaceTests() {
       w.edit({ id: "", nm: A, type: "clockOut", date: D }, "−", "15:00");     // 退勤を新規入力 → 承認付き保存
       w.ok(); await flush();
       check("連続(h)：1回目成功後に一致（承認済み）", w.consistent(A, D).ok && w.consistent(A, D).localApproved, JSON.stringify(w.consistent(A, D)));
-      w.ctx.approvals = {}; w.ctx.saveApprovals(w.ctx.approvals); await flush();   // 引き戻し
+      w.ctx.approvals = {}; w.ctx.saveApprovals([KA]); await flush();   // 引き戻し
       check("連続(h)：引き戻し後に2回目を編集できる", w.edit({ id: "ain", nm: A, type: "clockIn", date: D }, "06:05", "06:00") && w.pendingCount() === 1);
       w.ok(); await flush();
       const c = w.consistent(A, D);
@@ -994,7 +1009,7 @@ function runRaceTests() {
       ["打刻を追加", /showAlert\("全て入力してください"\);return;\}\n\s*if\(apvSaveBusy\(staff,date\)\)return;/],
       ["打刻管理：時刻保存", /if\(!rec\)return;\n\s*if\(apvSaveBusy\(rec\.staff,rec\.date\)\)return;\n\s*if\(!rec\.editedFrom\)/],
       ["打刻管理：削除", /if\(rec&&apvSaveBusy\(rec\.staff,rec\.date\)\)return;\n\s*if\(rec\)\{rec\.deleted=true;softDeleteRecord/],
-      ["承認データの定期取得（保存中・全体PUTの後回し中・取得後に書込みがあったときは差し替えない）", /if\(savingCount!==0 \|\| _apvG!==_apvGen \|\| _apvBusyCount!==0 \|\| _apvPutDeferred\)return;\n\s*approvalsLoaded=true;/],
+      ["承認データの定期取得（保存中・承認の保存の後回し中・取得後に書込みがあったときは差し替えない）", /if\(savingCount!==0 \|\| _apvG!==_apvGen \|\| _apvBusyCount!==0 \|\| _apvPutDeferred\)return;\n\s*approvalsLoaded=true;/],
       ["承認データの定期取得（エラー応答を取り込まない）", /authFetch\(FB_URL \+ "\/tc5_approvals\.json"\)\n[^\n]*\n\s*\.then\(function\(r\)\{if\(!r\.ok\)throw new Error\("HTTP "\+r\.status\);return r\.json\(\);\}\)/],
       ["承認データの定期取得（使わなかった応答では読込済みにしない）", function () {
         const i = html.indexOf("var _apvG=_apvGen;\n    authFetch(FB_URL + \"/tc5_approvals.json\")");
@@ -1005,13 +1020,13 @@ function runRaceTests() {
       ["引き戻し（2画面とも）", function () { return (html.match(/if\(apvApprovalBlocked\(b\.dataset\.dk\+"__"\+b\.dataset\.nm\)\)return;\n\s*(b\.disabled=true;\n\s*)?delete approvals\[b\.dataset\.dk\+"__"\+b\.dataset\.nm\]/g) || []).length === 2; }],
       ["一括承認（3か所とも）", function () { return (html.match(/if\(apvApprovalBlocked\(\)\)return;\n\s*(var unapprovedDates|if\(!unapvList\.length\)|if\(!targets\.length\))/g) || []).length === 3; }],
       ["管理画面の初回読込は、取得中に承認の書込みがあった応答を使わない", /var _apvFresh=\(_apvG===_apvGen&&!_apvPutDeferred&&_apvPutInFlight===0\);[^\n]*\n\s*if\(_apvFresh&&r\[0\]&&typeof r\[0\]==="object"\)[\s\S]{0,2000}?if\(_apvFresh&&r\[0\]!==null\)approvalsLoaded=true;/],
-      ["承認データの書込みの開始・完了で世代を進める（同時保存・全体PUT）", function () {
+      ["承認データの書込みの開始・完了で世代を進める（同時保存・承認の保存）", function () {
         return /_apvBusyCount\+\+;\n\s*_apvGen\+\+;/.test(html) && /function _apvRelease\(key\)\{\n\s*_apvGen\+\+;/.test(html) &&
-          /_apvGen\+\+;\n\s*_apvPutInFlight\+\+;/.test(html) && (html.match(/_apvPutInFlight--;\n\s*_apvGen\+\+;/g) || []).length === 2;
+          /_apvGen\+\+;\n\s*_apvPutInFlight\+\+;/.test(html) && (html.match(/_apvPutInFlight--;\n\s*_apvGen\+\+;/g) || []).length === 1;
       }],
       ["管理画面の初回読込で、同時保存中の日の承認を消さない", /approvals=r\[0\];Object\.keys\(_apvBusy\)\.forEach\(function\(k\)\{approvals\[k\]=true;\}\);/],
       ["通信が戻ったら（online）未確認の日を読み直す", /window\.addEventListener\("online",function\(\)\{_apvRetryUnknown\(\);\}\)/],
-      ["未確認の記録は保存中ロックを外す前に行う（後回しの全体PUTを未確認のまま書かない）", /_apvUnknown\[approvalKey\]=\{[^}]*\};[\s\S]{0,700}?_apvRelease\(approvalKey\);/],
+      ["未確認の記録は保存中ロックを外す前に行う（後回しの承認の保存を未確認のまま書かない）", /_apvUnknown\[approvalKey\]=\{[^}]*\};[\s\S]{0,700}?_apvRelease\(approvalKey\);/],
       ["読み直しは他の保存の完了を待つ（最大約30秒）", /if\(savingCount>0&&st\.wait<60\)/],
       ["職員の改名", /if\(_apvBusyCount>0\)\{showAlert\("勤怠の保存が完了していません。\\n少し待ってから保存してください。"\);return;\}\n\s*if\(apvApprovalBlocked\(\)\)return;/]
     ];

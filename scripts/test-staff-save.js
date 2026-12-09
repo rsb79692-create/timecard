@@ -318,7 +318,7 @@ const INIT_FAC = [{ name: "本店", token: "TOK_HONTEN_0000000000000000000000" }
     check("保存に失敗したら打刻の氏名を付け替えない", A.records[0].staff === "山田太郎" && !srv.log.some((l) => /^PATCH tc5_records/.test(l)) && names(srv).includes("山田太郎"));
     A.authFetch = orig;
     await A.saveModal("山田太郎", FORM(INIT_STAFF[0], { fname: "太朗" }));
-    const iPut = srv.log.indexOf("PUT tc5_staff/0"), iRec = srv.log.indexOf("PATCH tc5_records/r1");
+    const iPut = srv.log.indexOf("PUT tc5_staff/0"), iRec = srv.log.indexOf("PATCH tc5_records");
     check("保存に成功したら、その後で打刻の氏名を付け替える", iPut >= 0 && iRec > iPut && A.records[0].staff === "山田太朗" && names(srv).includes("山田太朗"), srv.log.join(" "));
   }
 

@@ -47,10 +47,10 @@ const SOFT_IP = 30;
 const SOFT_GLOBAL = 60;
 const HARD_IP = 200;
 
-// RTDB のキーに使える氏名か（. $ # [ ] / と制御文字を含まない・768バイト以下）
+// RTDB のキーに使える氏名か（. $ # [ ] / と制御文字を含まない・768バイト以下）。URL で意味を持つ % ? \ も使わせない
 function validNameKey(name) {
   return typeof name === "string" && name.length > 0 && Buffer.byteLength(name, "utf8") <= 768 &&
-    !/[.$#[\]/\x00-\x1f\x7f]/.test(name);
+    !/[.$#[\]/%?\\\x00-\x1f\x7f]/.test(name);
 }
 
 /**
@@ -104,6 +104,9 @@ module.exports = T.handler(async function handler(req, res) {
       return H.fail(res, 403, "session_revoked");
     }
 
+    // ★ 管理者の操作はすべて操作履歴に残す（以降の書き込みは履歴と同時に書かれる）
+    const actor = isAdmin ? Object.assign(S.adminActor(claims), { staff: renameTo ? [staffName, renameTo] : staffName }) : null;
+
     // bootstrap 未完了なら一切書かない（/authz を汚さない・占有もさせない）
     if (!(await S.authzReady())) {
       await H.withMinDuration(startedAt, MIN_MS);
@@ -128,6 +131,8 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 403, "forbidden");
       }
+      // ★ 見たことを先に残す。残せなければ見せない
+      await G.auditNote(actor, "staff_pin_view", staffName);
       const rec = await G.dbGet(S.AUTHZ + "/pins/" + subject);
       let plain = "";
       if (rec && typeof rec === "object" && typeof rec.plainEnc === "string") {
@@ -147,10 +152,15 @@ module.exports = T.handler(async function handler(req, res) {
       }
       const existing = await G.dbGet(S.AUTHZ + "/pins/" + subject);
       if (existing && typeof existing === "object") {
-        await G.dbPut(S.AUTHZ + "/pins/" + S.subjectKey(renameTo), existing);
-        await G.dbPut(S.AUTHZ + "/pins/" + subject, null);
-        await setPinFlag(renameTo, true);
-        await setPinFlag(staffName, false);
+        const w = [
+          { rel: S.AUTHZ + "/pins/" + S.subjectKey(renameTo), after: existing },
+          { rel: S.AUTHZ + "/pins/" + subject, after: null },
+        ];
+        if (!legacyTenant) {
+          w.push({ rel: "tc5_pins/" + renameTo, after: { set: true, updatedAt: Date.now() } });
+          w.push({ rel: "tc5_pins/" + staffName, after: null });
+        }
+        await G.commitAudited(w, actor);
       }
       await H.withMinDuration(startedAt, MIN_MS);
       return res.status(200).json({ ok: true });
@@ -164,8 +174,9 @@ module.exports = T.handler(async function handler(req, res) {
 
     // ---- 管理者は照合不要。レート制限にも掛けない（正規の一括設定を妨げない）----
     if (isAdmin) {
-      await G.dbPut(S.AUTHZ + "/pins/" + subject, S.makePinRecord(pin));
-      await setPinFlag(staffName, true);
+      const w = [{ rel: S.AUTHZ + "/pins/" + subject, after: S.makePinRecord(pin) }];
+      if (!legacyTenant) w.push({ rel: "tc5_pins/" + staffName, after: { set: true, updatedAt: Date.now() } });
+      await G.commitAudited(w, actor);
       await H.withMinDuration(startedAt, MIN_MS);
       return res.status(200).json({ ok: true });
     }

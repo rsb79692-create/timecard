@@ -22,6 +22,7 @@
 const H = require("./_lib/http");
 const G = require("./_lib/google");
 const S = require("./_lib/secrets");
+const AUD = require("./_lib/audit");
 const M = require("./_lib/mileage");
 const A = require("./_lib/mileage-auto");     // 打刻→経路の共通計算（index.html と同一ソース）
 const P = require("./_lib/mileage-punch");    // 打刻データの読み取り専用アクセス
@@ -1283,6 +1284,12 @@ async function handleMonthlyReport(body) {
 
 // ===== エントリポイント =====
 
+/** 監査ログ・回数制限に使う管理者の名前。個別の管理者は管理者IDで分ける */
+function adminActorLabel(claims) {
+  if (typeof claims.t === "string" && claims.t) return "admin:" + claims.t;
+  return typeof claims.aid === "string" ? "admin:" + claims.aid : "admin";
+}
+
 module.exports = T.handler(async function handler(req, res) {
   if (H.guard(req, res)) return;
   const startedAt = Date.now();
@@ -1341,7 +1348,7 @@ module.exports = T.handler(async function handler(req, res) {
     //   付いていないときに「PIN経由」などの経路を断定するラベルを書かない
     //   （管理者URL経由の操作まで誤ったラベルで記録され、事実と食い違うため）。
     const actor = ident.role === "a"
-      ? (typeof ident.claims.t === "string" && ident.claims.t ? ("admin:" + ident.claims.t) : "admin")
+      ? adminActorLabel(ident.claims)
       : ident.role === "s" ? ("staff:" + staff.employeeId) : "viewer";
 
     // ★ 打刻の全件取得を伴う action は連打させない（コストとタイムアウトの抑止）。
@@ -1366,6 +1373,8 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 429, "rate_limited");
       }
+      // ★ 管理者の変更は操作履歴と同時に書く（以降の DB 書き込みは google.js が履歴を付ける）
+      if (ident.role === "a") AUD.enter(S.adminActor(ident.claims));
     }
 
     let r;

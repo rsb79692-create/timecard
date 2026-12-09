@@ -15,6 +15,9 @@ const path = require("path");
 
 const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8").replace(/\r\n/g, "\n");
 
+// index.html の script に構文の誤りがあると、打刻も管理画面も動かない
+html.replace(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g, function (m, js) { new (require("vm").Script)(js); return ""; });
+
 let pass = 0, fail = 0;
 function check(name, cond) {
   if (cond) { pass++; console.log("  PASS  " + name); }
@@ -42,7 +45,23 @@ check("残日数を戻してから状態を変える", h.indexOf("reverseFifoCon
 check("残日数を戻せなければ取消済にしない", h.includes('if(!rv||rv.ok!==true)throw new Error("balance restore failed");'));
 check("申請を保存できなければ画面も通知も変えない", h.includes('if(saved!==true)throw new Error("request patch failed");') && h.indexOf("if(saved!==true)") < h.indexOf('req.status="canceled"'));
 check("申請の保存は成否を返し、パスを変えうる id は書かない", html.includes("return true;\n  }).catch(function(e){console.error(\"[PaidLeave] patch network error\",e);return false;});") && html.includes('var url=FB_URL+"/tc5_paid_leave_requests/"+encodeURIComponent(id)+".json";'));
-check("残日数の戻しは1件でも失敗したら ok:false", html.includes("return Promise.all(promises).then(function(rs){return {ok:rs.every(function(x){return x!==false;})};});"));
+// 残日数の戻しを実際に動かす（1回の更新で全行を書き、失敗したら ok:false）
+const restore = (async function () {
+  const src = block("function patchPaidLeaveBalances(rows){", "function patchPaidLeaveBalance(id,partial){") + block("function reverseFifoConsumption(", "function getLeaveDates(");
+  const go = async function (reply, id) {
+    const sent = [], rows = [{ id: id || "a", usedDays: 5, remainDays: 5 }, { id: "b", usedDays: 2, remainDays: 8 }];
+    const fn = new Function("viewerMode", "demoWriteBlocked", "FB_URL", "authFetch", "paidLeaveBalances", "normalizePaidLeaveBalance", "console", src + ";return reverseFifoConsumption;")(
+      false, () => false, "db", (u, o) => { sent.push({ u, m: o.method, b: JSON.parse(o.body) }); return reply(); }, rows, (x) => x, { error() {}, warn() {} });
+    const r = await fn([{ id: id || "a", usedBefore: 3, usedAfter: 5 }, { id: "b", usedBefore: 1, usedAfter: 2 }]);
+    return { r, sent };
+  };
+  const ok = await go(() => Promise.resolve({ ok: true }));
+  check("残日数の戻しは全行を1回で書く", ok.r.ok === true && ok.sent.length === 1 && ok.sent[0].m === "PATCH" && ok.sent[0].u === "db/tc5_paid_leave_balances.json"
+    && JSON.stringify(ok.sent[0].b) === JSON.stringify({ "a/usedDays": 3, "a/remainDays": 7, "b/usedDays": 1, "b/remainDays": 9 }));
+  check("残日数の戻しに失敗したら ok:false", (await go(() => Promise.resolve({ ok: false, status: 502 }))).r.ok === false && (await go(() => Promise.reject(new Error("x")))).r.ok === false);
+  const bad = await go(() => Promise.resolve({ ok: true }), "a/b");
+  check("パスを変えうる行IDは書かない", bad.r.ok === false && bad.sent.length === 0);
+})();
 check("取消済（canceled）にして消化の記録を空にする", h.includes('patchPaidLeaveRequest(plId,{status:"canceled",canceledBy:"管理者",canceledAt:nowIso,consumedSnapshot:[]})'));
 check("保存できてからスタッフへ通知する", h.indexOf("createPaidLeaveCancelNotification(req,getReqStaffId(req))") > h.indexOf("patchPaidLeaveRequest("));
 check("途中で失敗した取消は読み込み直すまで押させない", h.includes("if(_plCancelFailed[plId]){") && h.includes("_plCancelFailed[plId]=true;"));
@@ -56,5 +75,7 @@ check("取消済は履歴に回る", html.includes('var PL_HIST_ST=["rejected","
 check("取消済の日は本人も代理も申請し直せる", html.includes('if(r.staffName===staffName&&r.status!=="rejected"&&r.status!=="canceled"){') && html.includes('getLeaveDates(r).indexOf(d)>=0&&r.status!=="rejected"&&r.status!=="canceled";') && html.includes('if(r.staffName===name&&r.status!=="rejected"&&r.status!=="canceled"){'));
 check("取消済は「取消済」と表示する", html.includes('canceled:"取消済"'));
 
-console.log("\n結果: " + pass + " PASS / " + fail + " FAIL");
-process.exit(fail ? 1 : 0);
+restore.catch(function (e) { check("残日数の戻しの試験: " + e.message, false); }).then(function () {
+  console.log("\n結果: " + pass + " PASS / " + fail + " FAIL");
+  process.exit(fail ? 1 : 0);
+});

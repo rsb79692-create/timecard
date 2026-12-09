@@ -14,7 +14,7 @@
 "use strict";
 
 const crypto = require("crypto");
-const { dbGet, dbPut, dbPatch } = require("./google");
+const { dbGet, dbPut, dbPatch, dbPutIfAbsent, auditLoginFail } = require("./google");
 const T = require("./tenant");
 
 const AUTHZ = "authz";
@@ -219,16 +219,75 @@ const ADMIN_AT_SKEW_SEC = 30;
 
 async function adminSessionValid(claims) {
   const at = claims && typeof claims.at === "number" ? claims.at : 0;
+  // 業務上の期限（他社のトークンだけが持つ）を過ぎたものは使わせない
+  if (claims && claims.sx !== undefined && !(typeof claims.sx === "number" && claims.sx * 1000 > Date.now())) return false;
+  // ★ 個別の管理者は、名簿で有効であることを毎回確かめる（無効化・PIN再発行がすぐ効く）。
+  //   名簿に無い・読めないときは通さない（読めないときは例外＝呼び出し元で 500）。
+  const hasAid = !!claims && claims.aid !== undefined;
+  if (hasAid && !ADMIN_ID_RE.test(String(claims.aid))) return false;
+  // ★ 3つは互いに関係しないので同時に読み、全部そろってから判定する（読めなければ例外＝通さない）。結果は使い回さない
+  const [rec, smin, min] = await Promise.all([
+    hasAid ? dbGet(AUTHZ + "/admins/" + claims.aid) : null,
+    claims && claims.sa === true ? T.run("honomi", function () { return dbGet(AUTHZ + "/systemAdminMinAt"); }) : null,
+    dbGet(AUTHZ + "/adminMinAt"),
+  ]);
+  if (hasAid) {
+    if (!rec || typeof rec !== "object" || rec.active !== true) return false;
+    if (!(typeof rec.minAt === "number" && at >= rec.minAt)) return false;
+    _adminRec.set(claims, rec);
+  }
   // ★ システム管理者（sa）のセッションは、システム管理者PINの変更でも失効させる。
   //   その値は穂乃味（システム会社）の /authz に置くので、そのコンテキストで読む。
   if (claims && claims.sa === true) {
-    const smin = await T.run("honomi", function () { return dbGet(AUTHZ + "/systemAdminMinAt"); });
     if (typeof smin === "number" && smin > 0 && !(at + ADMIN_AT_SKEW_SEC >= smin)) return false;
   }
-  const min = await dbGet(AUTHZ + "/adminMinAt");
   if (typeof min !== "number" || !(min > 0)) return true;
   return at + ADMIN_AT_SKEW_SEC >= min;
 }
+
+// ===== 管理者の個人識別 =====
+// 名簿は authz/admins/<管理者ID>（クライアントから読めない）。PIN は scrypt+pepper のハッシュだけを持ち、平文は残さない。
+//   社長（代表管理者）… いまの管理者PIN（authz/adminPin）で入った人。クレーム ow:true
+//   個別の管理者      … 名簿の PIN で入った人。クレーム aid
+//   管理者URL・この機能より前のログイン … だれか特定できないので「共有」と記録する
+const ADMIN_ID_RE = /^m_[a-f0-9]{16}$/;
+const _adminRec = new WeakMap();
+
+/** PIN から名簿を1回で引くための値。pepper が無いと作れない（DB だけから総当たりできない）。会社ごとに違う値になる。 */
+function adminPinIndex(pin) {
+  return crypto.createHmac("sha256", pepper()).update("admin-index\u0000" + T.current().id + "\u0000" + String(pin)).digest("hex");
+}
+async function loadAdmins() {
+  const raw = await dbGet(AUTHZ + "/admins");
+  const out = [];
+  for (const id of Object.keys(raw && typeof raw === "object" ? raw : {})) {
+    if (ADMIN_ID_RE.test(id) && raw[id] && typeof raw[id] === "object") out.push(Object.assign({ id: id }, raw[id]));
+  }
+  return out;
+}
+/** PIN が一致する有効な管理者（いなければ null）。一致の有無で計算量を変えない。 */
+function matchAdmin(pin, admins) {
+  const px = adminPinIndex(pin);
+  let hit = null;
+  for (const a of admins) if (timingSafeEqualStr(px, a.px || "") && a.active === true) hit = a;
+  const ok = verifyPin(pin, hit);
+  return ok ? hit : null;
+}
+/**
+ * 履歴に残す操作者。★ 必ず adminSessionValid(claims) が true になった後に呼ぶ（名簿はそこで読んだものを使う）。
+ * @returns {{aid:string,name:string,owner:boolean}}
+ */
+function adminActor(claims) {
+  if (claims.sa === true) return { aid: "sys", name: "システム管理者", owner: true };
+  if (claims.aid !== undefined) {
+    const rec = _adminRec.get(claims);
+    if (!rec) throw new Error("admin roster not checked");
+    return { aid: claims.aid, name: String(rec.name || claims.aid), owner: false };
+  }
+  if (claims.ow === true) return { aid: "owner", name: ownerLabel(), owner: true };
+  return { aid: "shared", name: "共有（管理者URLなど）", owner: false };
+}
+function ownerLabel() { return T.current().legacy ? "社長" : "代表管理者"; }
 
 // ===== plain の暗号化（管理者のPIN確認機能を維持するため） =====
 
@@ -297,8 +356,8 @@ function slotNow() {
   return Math.floor(Date.now() / WINDOW_MS);
 }
 
-function bucketKey(kind, id) {
-  return RATE_ROOT + "/" + slotNow() + "/" + kind + "/" + sanitizeKey(id);
+function bucketKey(kind, id, slot) {
+  return RATE_ROOT + "/" + (slot === undefined ? slotNow() : slot) + "/" + kind + "/" + sanitizeKey(id);
 }
 
 /** RTDB のキーに使えない文字を除去する（. $ # [ ] / と制御文字） */
@@ -317,8 +376,8 @@ function sanitizeKey(s) {
  * ★ 成功時は resetCount で 0 に戻すため、正常利用者のカウンタは常に 0 近傍に留まる。
  *   朝の打刻ピークで正規利用が遅くなることはない。
  */
-async function bumpAndCount(kind, id) {
-  const path = bucketKey(kind, id);
+async function bumpAndCount(kind, id, slot) {
+  const path = bucketKey(kind, id, slot);
   const parent = path.replace(/\/[^/]+$/, "");
   const leaf = path.split("/").pop();
   await dbPatch(parent, { [leaf]: { ".sv": { increment: 1 } } });
@@ -345,6 +404,31 @@ async function resetCount(kind, id) {
     // 直前スロットも消しておく（窓境界をまたいだ直後の持ち越しを避ける）
     await dbPut(RATE_ROOT + "/" + (slotNow() - 1) + "/" + kind + "/" + sanitizeKey(id), null);
   } catch (e) { /* 掃除の失敗は致命ではない */ }
+}
+
+/**
+ * 成功した1回ぶんだけを取り消す（それまでの失敗の回数は残す）。管理者のログインに使う。
+ * ★ 0 に戻すと、自分のPINで入れる人が「成功で戻しながら、社長やシステム管理者のPINを試す」ことができる。
+ * ★ slot … 加算したときの slotNow()。10分の区切りをまたいでも、加算した枠から引く（新しい枠を負にしない）。
+ */
+async function undoCount(kind, id, slot) {
+  const path = bucketKey(kind, id, slot);
+  await dbPatch(path.replace(/\/[^/]+$/, ""), { [path.split("/").pop()]: { ".sv": { increment: -1 } } });
+}
+
+// 同じ接続元で管理者PINの失敗がこの回数に達したら、操作履歴に残す
+const FAIL_NOTES = [40, 10];
+/**
+ * 管理者PINの失敗が続いたことを履歴に残す（10分の枠ごとに、10回以上・40回以上で1回ずつ）。
+ * ★ 「ちょうど10回目」で判定しない。並列に送られると回数が飛び、記録を避けられるため。印は条件付き書き込みで1回だけ作る。
+ */
+async function noteLoginFail(ipKey, count, slot, actor) {
+  const level = FAIL_NOTES.find(function (n) { return count >= n; });
+  if (!level) return;
+  // 名前が分かる失敗は人ごとに残す（先に付いた「不明」の印で、だれがしたかを隠させない）
+  const mark = bucketKey("admin_note" + level, actor ? sanitizeKey(ipKey).slice(0, 80) + "_" + actor.aid : ipKey, slot);
+  if (!(await dbPutIfAbsent(mark, true))) return;
+  try { await auditLoginFail(count, actor); } catch (e) { await dbPut(mark, null).catch(function () {}); throw e; } // 残せなければ次の失敗で残す
 }
 
 /**
@@ -379,6 +463,9 @@ module.exports = {
   bumpAndCount,
   currentCount,
   resetCount,
+  undoCount,
+  slotNow,
+  noteLoginFail,
   delayMsFor,
   MAX_DELAY_BG_MS,
   sanitizeKey,
@@ -388,4 +475,10 @@ module.exports = {
   authzReady,
   staffNameExists,
   adminSessionValid,
+  ADMIN_ID_RE,
+  adminPinIndex,
+  loadAdmins,
+  matchAdmin,
+  adminActor,
+  ownerLabel,
 };

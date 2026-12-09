@@ -68,6 +68,16 @@ async function dbRoute(route) {
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(v === undefined ? null : v) });
   }
   let body = null; try { body = JSON.parse(req.postData() || "null"); } catch (e) { body = null; }
+  applyWrite(m, rest, body);
+  return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+}
+// 管理者の保存は /api/admin-write を通る（docs/features/admin-audit.md）。直接の書き込みと同じように反映する
+async function adminWriteRoute(route) {
+  const b = JSON.parse(route.request().postData() || "{}");
+  applyWrite(b.method, (b.path || []).map(encodeURIComponent), b.method === "DELETE" ? null : b.value);
+  return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+}
+function applyWrite(m, rest, body) {
   writes.push({ method: m, path: rest.join("/"), body });
   if (m === "PUT") setPath(store, rest, body);
   else if (m === "PATCH" && body && typeof body === "object") {
@@ -79,7 +89,6 @@ async function dbRoute(route) {
       void base;
     });
   }
-  return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 }
 
 async function main() {
@@ -92,6 +101,7 @@ async function main() {
   await page.clock.pauseAt(FIXED_NOW);
   await page.addInitScript(() => { try { delete window.Notification; } catch (e) {} });
   await HN.installRoutes(page, ROOT, {});
+  await page.route("**/api/admin-write", adminWriteRoute);
   await page.route(/firebasedatabase\.app/, dbRoute); // 後から登録した方が先に効く（書き込みを模擬サーバへ反映する）
   // PROD=1: アプリ本体だけ本番の GitHub Pages から取る（Firebase・Vercel は模擬のまま。本番データへは接続しない）
   if (process.env.PROD === "1") await page.route(/rsb79692-create\.github\.io\/timecard\//, (r) => r.continue());

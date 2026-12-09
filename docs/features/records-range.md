@@ -312,7 +312,7 @@ RTDB REST は索引が無い `orderBy` を **400 で拒否する**ため、こ�
 | スタッフ改名（全期間の `r.id` を PATCH） | `recordsHistoryReady()`。偽なら実行せず案内を出す |
 | 移動距離の自動集計の警告表示 | `recordsMonthKnown(mileage.adminYm / mileage.myMonth)` |
 | `mealSelectAttendance()`（賄いの出勤日全選択） | `recordsRangeCovers()`（当月） |
-| `saveApprovals()`（`tc5_approvals` の全体PUT） | `approvalsLoaded` |
+| `saveApprovals()`（変えた承認だけの保存） | `approvalsLoaded` |
 | `mdSaveCell()`（月別出勤日数） | `monthlyDaysLoaded` |
 | `mealToggleDate()` / `mealSelectAttendance()` | `mealsLoaded` |
 

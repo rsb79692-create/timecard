@@ -1,0 +1,419 @@
+{
+  "rules": {
+    "honomi": {
+      ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && auth.token.r != null && (auth.token.sx == null || auth.token.sx * 1000 > now) && !root.child('guestOf').child(auth.uid).exists() && (auth.token.aid == null || (root.child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+      "tc5_staff": {
+        ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists()"
+      },
+      "tc_master_depts": {
+        ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists()"
+      },
+      "master": {
+        "locations": {
+          ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists()"
+        }
+      },
+      "tc5_pins": {
+        ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists()",
+        "$name": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && auth.token.ro != true && auth.token.r != 'x' && auth.token.r != 'a' && newData.child('hash').isString() && newData.child('hash').val().length === 64 && (!data.exists() || (data.isString() && data.val().length === 4) || (data.child('hash').isString() && data.child('hash').val().length === 4))"
+        }
+      },
+      "tc5_records": {
+        ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists()",
+        ".indexOn": [
+          "date"
+        ],
+        "$id": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && auth.token.ro != true && auth.token.r != 'x' && auth.token.r != 'a' && !data.exists() && newData.hasChildren(['staff','type','date']) && !newData.child('editedByAdmin').exists() && !newData.child('manualAdd').exists() && !newData.child('deleted').exists()",
+          "mdoc": {
+            "temp": {
+              ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && auth.token.ro != true && auth.token.r != 'x' && auth.token.r != 'a' && !data.exists() && newData.exists() && data.parent().parent().child('type').exists()"
+            }
+          }
+        }
+      },
+      "viewerTokens": {
+        "$token": {
+          ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && $token.matches(/^[A-Za-z0-9_-]{1,64}$/)",
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 'd' && !data.exists() && newData.child('issuedByDemoTokenId').isString() && newData.child('expiresAt').isString()",
+          "enabled": {
+            ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 'd' && data.parent().child('issuedByDemoTokenId').isString() && data.exists() && newData.val() === false"
+          }
+        }
+      },
+      "demoTokens": {
+        "$token": {
+          ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && $token.matches(/^[A-Za-z0-9_-]{1,64}$/)"
+        }
+      },
+      "staffDemoTokens": {
+        "$token": {
+          ".read": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && $token.matches(/^[A-Za-z0-9_-]{1,64}$/)"
+        }
+      },
+      "demoIssuedViewerTokens": {
+        "$demoKey": {
+          "$token": {
+            ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 'd' && !data.exists() && newData.exists()",
+            "enabled": {
+              ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 'd' && data.exists() && newData.val() === false"
+            }
+          }
+        }
+      },
+      "tc5_meals": {
+        "$eid": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && newData.exists()"
+        }
+      },
+      "tc5_meal_confirmations": {
+        "$eid": {
+          "$ym": {
+            ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && newData.exists()"
+          }
+        }
+      },
+      "tc5_correction_requests": {
+        "$id": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && !data.exists() && newData.child('status').val() === 'pending'"
+        }
+      },
+      "tc5_paid_leave_requests": {
+        "$id": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && !data.exists() && newData.child('status').val() === 'pending'"
+        }
+      },
+      "tc5_staff_notifications": {
+        "$sid": {
+          "$nid": {
+            "read": {
+              ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && data.parent().exists() && newData.val() === true"
+            }
+          }
+        }
+      },
+      "documents": {
+        "$id": {
+          ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && !data.exists() && newData.child('isStaffUpload').val() === true",
+          "uploadNotifiedAt": {
+            ".write": "auth != null && (auth.token.c == null || auth.token.c === 'honomi') && !root.child('guestOf').child(auth.uid).exists() && (auth.token.sx == null || auth.token.sx * 1000 > now) && auth.token.r === 's' && data.parent().child('isStaffUpload').val() === true && !data.exists() && newData.isString()"
+          }
+        }
+      }
+    },
+    "tenants": {
+      "$cid": {
+        "tc5_staff": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'k' || auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc_master_depts": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'k' || auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "master": {
+          "locations": {
+            ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'k' || auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+          }
+        },
+        "tc5_pins": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'k' || auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc5_records": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'k' || auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          ".indexOn": [
+            "date"
+          ],
+          "$id": {
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && !data.exists() && newData.hasChildren(['staff','type','date']) && !newData.child('editedByAdmin').exists() && !newData.child('manualAdd').exists() && !newData.child('deleted').exists()"
+          }
+        },
+        "tc5_approvals": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc5_correction_requests": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$id": {
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && !data.exists() && newData.child('status').val() === 'pending'"
+          }
+        },
+        "tc5_paid_leave_requests": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$id": {
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && !data.exists() && newData.child('status').val() === 'pending'"
+          }
+        },
+        "tc5_paid_leave_balances": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc5_monthly_days_import": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc5_monthly_review_status": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "tc5_meals": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$eid": {
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && newData.exists()"
+          }
+        },
+        "tc5_meal_confirmations": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$eid": {
+            "$ym": {
+              ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && newData.exists()"
+            }
+          }
+        },
+        "tc5_staff_notifications": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$sid": {
+            "$nid": {
+              "read": {
+                ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && data.parent().exists() && newData.val() === true"
+              }
+            }
+          }
+        },
+        "documents": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 's' || auth.token.r === 'v' || auth.token.r === 'd' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$id": {
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && !data.exists() && newData.child('isStaffUpload').val() === true",
+            "uploadNotifiedAt": {
+              ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 's' && data.parent().child('isStaffUpload').val() === true && !data.exists() && newData.isString()"
+            }
+          }
+        },
+        "tc5_fcm_tokens": {},
+        "config": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 'd') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+        },
+        "viewerTokens": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$token": {
+            ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 'd' || auth.token.r === 'v') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+            ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 'd' && !data.exists() && newData.child('issuedByDemoTokenId').isString() && newData.child('expiresAt').isString()",
+            "enabled": {
+              ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 'd' && data.parent().child('issuedByDemoTokenId').isString() && data.exists() && newData.val() === false"
+            }
+          }
+        },
+        "demoIssuedViewerTokens": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$demoKey": {
+            ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 'd') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+            "$token": {
+              ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 'd' && !data.exists() && newData.exists()",
+              "enabled": {
+                ".write": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && auth.token.r === 'd' && data.exists() && newData.val() === false"
+              }
+            }
+          }
+        },
+        "demoTokens": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$token": {
+            ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 'd') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+          }
+        },
+        "staffDemoTokens": {
+          ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))",
+          "$token": {
+            ".read": "auth != null && auth.token.c === $cid && auth.token.sx != null && auth.token.sx * 1000 > now && root.child('tenantReg').child($cid).child('active').val() === true && (auth.token.r === 'a' || auth.token.r === 'x') && (auth.token.aid == null || (root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('active').val() === true && auth.token.at >= root.child('srv').child($cid).child('authz').child('admins').child(auth.token.aid).child('minAt').val())) && (auth.token.r != 'a' || (!root.child('srv').child($cid).child('authz').child('adminMinAt').exists() || auth.token.at + 30 >= root.child('srv').child($cid).child('authz').child('adminMinAt').val())) && (auth.token.sa != true || (!root.child('authz').child('systemAdminMinAt').exists() || auth.token.at + 30 >= root.child('authz').child('systemAdminMinAt').val()))"
+          }
+        }
+      }
+    },
+    "members": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('active').val() === true",
+      "$uid": {
+        ".write": "auth != null && root.child('members').child(auth.uid).child('role').val() === 'ceo'",
+        "role": {
+          ".validate": "newData.val() === 'ceo' || newData.val() === 'mgr'"
+        },
+        "active": {
+          ".validate": "newData.isBoolean()"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "mail": {
+          ".validate": "newData.isString()"
+        },
+        "rooms": {
+          "$rid": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "$other": {
+          ".validate": false
+        },
+        ".validate": "newData.hasChildren(['role','active'])"
+      }
+    },
+    "config": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('active').val() === true",
+      ".write": "auth != null && root.child('members').child(auth.uid).child('role').val() === 'ceo'"
+    },
+    "field": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('active').val() === true",
+      ".write": "auth != null && root.child('members').child(auth.uid).child('active').val() === true"
+    },
+    "shares": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('active').val() === true && root.child('members').child(auth.uid).child('role').val() === 'ceo'",
+      ".write": "auth != null && root.child('members').child(auth.uid).child('active').val() === true && root.child('members').child(auth.uid).child('role').val() === 'ceo'",
+      "$sid": {
+        "rid": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,128}$/)"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "token": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{22,64}$/)"
+        },
+        "acct": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9]{16,40}$/)"
+        },
+        "uid": {
+          ".read": "auth != null && data.val() === auth.uid",
+          ".write": "auth != null && !data.exists() && newData.val() === auth.uid && root.child('shareKeys').child(root.child('shares').child($sid).child('token').val()).child('claimBy').val() === auth.uid",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128 && !newData.val().contains('/')"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber()"
+        },
+        "$other": {
+          ".validate": false
+        },
+        ".validate": "newData.hasChildren(['rid','token','acct'])"
+      }
+    },
+    "shareKeys": {
+      ".write": "auth != null && root.child('members').child(auth.uid).child('active').val() === true && root.child('members').child(auth.uid).child('role').val() === 'ceo'",
+      "$token": {
+        ".read": "$token.matches(/^[A-Za-z0-9_-]{22,64}$/)",
+        ".validate": "$token.matches(/^[A-Za-z0-9_-]{22,64}$/) && newData.hasChildren(['sid','acct','rid'])",
+        "sid": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,128}$/)"
+        },
+        "acct": {
+          ".validate": "newData.isString() && newData.val().matches(/^[a-z0-9]{16,40}$/)"
+        },
+        "rid": {
+          ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,128}$/)"
+        },
+        "name": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "board": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "owner": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "claimBy": {
+          ".write": "auth != null && !data.exists() && newData.val() === auth.uid && !root.child('shares').child(data.parent().child('sid').val()).child('uid').exists()",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 128 && !newData.val().contains('/')"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "guestOf": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$rid": {
+          ".write": "auth != null && auth.uid === $uid && newData.exists() && (!data.exists() || data.val() === newData.val())",
+          ".validate": "newData.isString() && root.child('shares').child(newData.val()).child('uid').val() === auth.uid && root.child('shares').child(newData.val()).child('rid').val() === $rid"
+        }
+      }
+    },
+    "rooms": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('role').val() === 'ceo' && root.child('members').child(auth.uid).child('active').val() === true",
+      "$rid": {
+        ".read": "auth != null && root.child('members').child(auth.uid).child('active').val() === true && (root.child('members').child(auth.uid).child('role').val() === 'ceo' || data.child('members').child(auth.uid).val() === true)",
+        ".write": "auth != null && root.child('members').child(auth.uid).child('active').val() === true && root.child('members').child(auth.uid).child('role').val() === 'ceo'",
+        "name": {
+          ".read": "auth != null && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('uid').val() === auth.uid && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('rid').val() === $rid",
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "ownerName": {
+          ".read": "auth != null && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('uid').val() === auth.uid && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('rid').val() === $rid",
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "members": {
+          "$uid": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "partners": {
+          "$sid": {
+            ".read": "auth != null && root.child('shares').child($sid).child('uid').val() === auth.uid && root.child('shares').child($sid).child('rid').val() === $rid",
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 60"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        },
+        "board": {
+          "owner": {
+            ".read": "auth != null && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('uid').val() === auth.uid && root.child('shares').child(root.child('guestOf').child(auth.uid).child($rid).val()).child('rid').val() === $rid",
+            "$k": {
+              ".validate": "$k.matches(/^(vision|task|output|routine)$/) && newData.hasChildren()",
+              "$i": {
+                ".validate": "newData.hasChildren(['id','text'])",
+                "id": {
+                  ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,64}$/)"
+                },
+                "text": {
+                  ".validate": "newData.isString() && newData.val().length <= 4000"
+                },
+                "by": {
+                  ".validate": "newData.isString() && newData.val().length <= 128"
+                },
+                "createdAt": {
+                  ".validate": "newData.isNumber()"
+                },
+                "$other": {
+                  ".validate": false
+                }
+              }
+            }
+          },
+          "guest": {
+            "$sid": {
+              ".read": "auth != null && root.child('shares').child($sid).child('uid').val() === auth.uid && root.child('shares').child($sid).child('rid').val() === $rid",
+              ".write": "auth != null && root.child('shares').child($sid).child('uid').val() === auth.uid && root.child('shares').child($sid).child('rid').val() === $rid",
+              ".validate": "newData.hasChildren()",
+              "$k": {
+                ".validate": "$k.matches(/^(vision|task|output|routine)$/) && newData.hasChildren()",
+                "$i": {
+                  ".validate": "newData.hasChildren(['id','text'])",
+                  "id": {
+                    ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{1,64}$/)"
+                  },
+                  "text": {
+                    ".validate": "newData.isString() && newData.val().length <= 4000"
+                  },
+                  "by": {
+                    ".validate": "newData.isString() && newData.val().length <= 128"
+                  },
+                  "createdAt": {
+                    ".validate": "newData.isNumber()"
+                  },
+                  "$other": {
+                    ".validate": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

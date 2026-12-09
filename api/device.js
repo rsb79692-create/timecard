@@ -17,6 +17,7 @@
 const H = require("./_lib/http");
 const G = require("./_lib/google");
 const S = require("./_lib/secrets");
+const AUD = require("./_lib/audit");
 const T = require("./_lib/tenant");
 const D = require("./_lib/device");
 
@@ -333,7 +334,7 @@ module.exports = T.handler(async function handler(req, res) {
     }
 
     const actor = (typeof ident.claims.t === "string" && ident.claims.t)
-      ? ("admin:" + ident.claims.t) : "admin";
+      ? ("admin:" + ident.claims.t) : (typeof ident.claims.aid === "string" ? "admin:" + ident.claims.aid : "admin");
 
     const kind = Object.prototype.hasOwnProperty.call(WRITE_ACTIONS, action) ? "dvm_w" : "dvm_r";
     const limit = kind === "dvm_w" ? WRITE_LIMIT_ADMIN : READ_LIMIT_ADMIN;
@@ -343,6 +344,9 @@ module.exports = T.handler(async function handler(req, res) {
       await H.withMinDuration(startedAt, MIN_MS);
       return H.fail(res, 429, "rate_limited");
     }
+
+    // ★ 管理者の変更は操作履歴と同時に書く（以降の DB 書き込みは google.js が履歴を付ける）
+    if (kind === "dvm_w") AUD.enter(S.adminActor(ident.claims));
 
     let r;
     switch (action) {

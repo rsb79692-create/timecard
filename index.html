@@ -345,7 +345,7 @@ async function callAuthApi(path,payload,timeoutMs){
 }
 
 /** Custom Token を IDトークンへ交換する。 */
-async function exchangeCustomToken(customToken,timeoutMs,skipInFlightRace){
+async function exchangeCustomToken(customToken,timeoutMs,skipInFlightRace,kind){
   // ★ 進行中の匿名サインインがあれば先に決着させる。
   //   待たないと、後から解決した匿名トークンが役割トークンを上書きし、
   //   _authRole だけ "s"/"a" のまま _fbIdToken が匿名に戻る不整合が起きる。
@@ -377,9 +377,12 @@ async function exchangeCustomToken(customToken,timeoutMs,skipInFlightRace){
     d=await r.json();
   }finally{if(timer)clearTimeout(timer);}
   if(!d||!d.idToken)throw new Error("custom token exchange failed");
+  // ★ 遅れて届いたスタッフの昇格で、管理者のトークンを上書きしない（管理者の保存が履歴を通らなくなる）
+  if(kind==="staff"&&isAdminAuthenticated)throw new Error("superseded by admin session");
   _fbIdToken=d.idToken;
   _fbRefreshToken=d.refreshToken;
   _fbTokenExpiry=Date.now()+parseInt(d.expiresIn)*1000;
+  _adminLostNotified=false; // 入り直した後の期限切れも、もう一度案内する
   // ★ 世代を進める。3秒のレースを超えて後から解決した匿名サインインが
   //   この役割トークンを上書きして anon へ降格させるのを防ぐ。
   _authEpoch++;
@@ -422,11 +425,16 @@ async function establishSessionEx(kind,payload,timeoutMs){
   if(!res.ok||!res.data||!res.data.customToken)return {ok:false,status:res.status};
   var pT=_fbIdToken,pR=_fbRefreshToken,pE=_fbTokenExpiry;
   try{
-    await exchangeCustomToken(res.data.customToken,Math.max(5000,budget-(Date.now()-t0)));
-  }catch(e){_fbIdToken=pT;_fbRefreshToken=pR;_fbTokenExpiry=pE;return {ok:false,status:0};}
+    await exchangeCustomToken(res.data.customToken,Math.max(5000,budget-(Date.now()-t0)),false,kind);
+  }catch(e){if(kind!=="staff"||!isAdminAuthenticated){_fbIdToken=pT;_fbRefreshToken=pR;_fbTokenExpiry=pE;}return {ok:false,status:0};}
   _authRole=res.data.role||_ROLE_OF_KIND[kind]||_authRole;
   // ★ customToken（ベアラ資格情報）は保持しない。必要な表示用の値だけ残す。
   _authClaims={role:_authRole,expiresAt:res.data.expiresAt||null,sessionExpiresAt:res.data.sessionExpiresAt||null};
+  if(_authRole==="a"){
+    // 表示用（権限の判定はサーバがトークンで行う）
+    _authClaims.owner=res.data.owner===true;_authClaims.adminName=String(res.data.adminName||"");
+    auditReset();_sessionRevokedNotified=false;
+  }
   return {ok:true,status:res.status};
 }
 
@@ -465,9 +473,9 @@ function notifyIfSessionRevoked(res,what){
   if(_sessionRevokedNotified)return true;
   _sessionRevokedNotified=true;
   showAlert("この管理画面のセッションは無効化されています。\n"
-    +"（管理者PINまたは管理者URLが変更されたため）\n\n"
+    +"（管理者PIN・管理者URLの変更、または管理者の無効化のため）\n\n"
     +what+"は保存されていません。\n"
-    +"新しい管理者PIN、または新しい管理者URLで入り直してから、もう一度操作してください。");
+    +"管理者PINで入り直してから、もう一度操作してください。");
   return true;
 }
 
@@ -776,6 +784,7 @@ function _adminStateClear(){
   _adminElevatePromise=null;
   // 管理者だけが読む一覧（閲覧用・デモ・スタッフテストURL）を画面のメモリに残さない。次に管理画面へ入ったときに取り直す。
   viewerTokensList=null;demoTokensList=null;staffDemoTokensList=null;
+  auditReset();
 }
 /** 管理者トークンと管理者の状態を捨て、端末の通常のセッション（保存済みの匿名／施設端末トークン、無ければ次の取得時に作る）へ戻す。 */
 function adminSessionDrop(){
@@ -809,6 +818,14 @@ async function adminSessionRelease(){
 //   従来は「同じサインイン」が20本以上並列発射されていた（＝毎ロード20個以上の匿名ユーザー生成）。
 //   進行中の取得を共有して1本に集約する。通信本数が減るので現行より速くなる方向にしか働かない。
 var _authInFlight=null;
+// 管理者のトークンをもう更新できない（アカウントの失効など）。読み直して入り直してもらう。
+var _adminLostNotified=false;
+function adminSessionLost(){
+  if(_adminLostNotified)return;
+  _adminLostNotified=true;
+  var go=function(){location.reload();};
+  showModal({message:"ログインの有効期限が切れました。\n管理者PINで入り直してください。",alertOnly:true,onOK:go,onCancel:go});
+}
 async function getAuthToken(){
   if(!TENANT.legacy){
     // ★ 新会社: 業務上の期限（sx）が切れたトークンは使わない（Rules が拒否する）。
@@ -830,16 +847,23 @@ async function getAuthToken(){
   if(_fbIdToken&&Date.now()<_fbTokenExpiry-60000)return _fbIdToken;
   if(_authInFlight)return _authInFlight;
   var _epoch=_authEpoch;
+  var _tc=_fbIdToken?_jwtClaims(_fbIdToken):null,_wasAdmin=!!(_tc&&_tc.r==="a"),_dead=false;
   _authInFlight=(async function(){
     try{
       if(_fbRefreshToken){
         try{
-          var r=await fetch("https://securetoken.googleapis.com/v1/token?key="+FB_API_KEY,{
-            method:"POST",
-            headers:{"Content-Type":"application/x-www-form-urlencoded"},
-            body:"grant_type=refresh_token&refresh_token="+_fbRefreshToken
-          });
-          var d=await r.json();
+          // ★ 管理者の更新だけは12秒で打ち切る（固まると、後の保存・「閉じる」・申請の取得がすべて待たされる）
+          var _rc=_wasAdmin&&typeof AbortController!=="undefined"?new AbortController():null;
+          var _rt=_rc?setTimeout(function(){_rc.abort();},12000):null,r,d;
+          try{
+            r=await fetch("https://securetoken.googleapis.com/v1/token?key="+FB_API_KEY,{
+              method:"POST",
+              headers:{"Content-Type":"application/x-www-form-urlencoded"},
+              body:"grant_type=refresh_token&refresh_token="+_fbRefreshToken,
+              signal:_rc?_rc.signal:undefined
+            });
+            d=await r.json();
+          }finally{if(_rt)clearTimeout(_rt);}
           if(d.id_token){
             // ★ 待っている間に役割トークンが確立していたら上書きしない（降格を防ぐ）
             if(_epoch!==_authEpoch)return _fbIdToken;
@@ -850,7 +874,14 @@ async function getAuthToken(){
             _saveAnonSession();
             return _fbIdToken;
           }
+          _dead=r.status===400; // 通信の失敗ではなく、更新そのものを断られた
         }catch(e){console.warn("token refresh failed, re-signing in",e);}
+      }
+      // ★ 管理者のトークンを更新できなくても、匿名・施設端末へ下げない（管理画面の保存が操作履歴を通らずに書かれるため）。
+      //   通信の失敗なら次の操作で更新し直す。
+      if(_wasAdmin&&_epoch===_authEpoch){
+        if(_dead)adminSessionLost();
+        throw new Error("admin session unavailable");
       }
       if(!TENANT.legacy){
         // ★ 新会社は匿名サインインを一切しない。施設URLのトークンで施設端末トークンを取る。
@@ -1009,6 +1040,69 @@ function _lsSet(k,v){
   if(writePolicy==="sandbox")return;
   try{TLS.setItem(k,v);}catch(e){}
 }
+// ===== 管理者の書き込み（操作履歴と同時に保存する）=====
+// ★ 呼び出し元から見た動きは RTDB への直接の書き込みと同じにする（ok / status / json() / text()、条件付き書き込みの 412）。
+// ★ 保存できたか分からないとき（通信断・504・応答が壊れている）は、HTTP エラーではなく通信エラーとして投げる。
+//   HTTP エラーは「サーバは何も書いていない」として扱われる（saveRecordWithApproval）ため。
+// ★ 押した順に1件ずつ送る（承認のようにノード全体を保存するものが、サーバで前後しないように）。
+var ADMIN_WRITE_API="https://timecard-rho.vercel.app/api/admin-write";
+var _adminWriteChain=Promise.resolve();
+var _adminWritePending=0; // 順番待ち・送信中の管理者の保存の数（履歴の検索などの読み取りは含めない）
+var _adminWriteGen=0; // 保存を受け付けたとき・終わったときに進める（保存の前に読んだ古い一覧で画面を戻さないため）
+// 取得を始めたときの _adminWriteGen を渡す。保存と重なった応答なら true（使わない）
+function adminPollStale(gen){return savingCount!==0||_adminWritePending>0||gen!==_adminWriteGen;}
+// 順番待ちの保存が残っているまま画面を閉じようとしたら、ブラウザの確認を出す
+if(typeof window!=="undefined"&&window.addEventListener)window.addEventListener("beforeunload",function(e){
+  if(isAdminAuthenticated&&_adminWritePending>0){e.preventDefault();e.returnValue="";}
+});
+// 管理画面を開いているのに管理者のトークンが無い（昇格に失敗した）ときの案内
+var _adminRoleMissingAt=0;
+function adminRoleMissing(){
+  if(Date.now()-_adminRoleMissingAt>5000){
+    _adminRoleMissingAt=Date.now();
+    showAlert("管理者として確認できないため、保存していません。\n管理者メニューを閉じて、管理者PINで入り直してください。");
+  }
+  return _blockedResponse(false);
+}
+function adminWrite(url,method,opts){
+  var p=String(url).split("?")[0];
+  if(p.indexOf(FB_URL)!==0||!/\.json$/.test(p))return Promise.reject(new Error("admin write: bad url"));
+  var req;
+  try{
+    var h=(opts&&opts.headers)||{};
+    req={method:method,path:p.slice(FB_URL.length,-5).split("/").filter(Boolean).map(decodeURIComponent)};
+    if(opts&&opts.body!=null)req.value=JSON.parse(opts.body);
+    if(h["if-match"]==="null_etag")req.ifAbsent=true;
+    if(opts&&opts.tcSrc)req.src=opts.tcSrc;
+    if(opts&&opts.tcExpect)req.expect=opts.tcExpect;
+  }catch(e){return Promise.reject(e);}
+  _adminWriteGen++;
+  _adminWritePending++;
+  _appWritesInFlight++; // 順番待ちの間も「書き込み中」に数える（自動更新で画面を読み直さない）
+  var run=_adminWriteChain.then(function(){return _adminWriteSend(req);});
+  _adminWriteChain=run.then(function(){},function(){}).then(function(){_appWritesInFlight--;_adminWritePending--;_adminWriteGen++;});
+  return run;
+}
+async function _adminWriteSend(req){
+  // ★ トークンの更新が止まっても後ろの保存を止めない。まだ送っていないので「保存していない」と返せる
+  var tok="";
+  try{tok=await Promise.race([getAuthToken(),new Promise(function(r){setTimeout(function(){r("");},15000);})]);}catch(e){tok="";}
+  var _c=tok?_jwtClaims(tok):null;
+  if(!_c||_c.r!=="a")return {ok:false,status:503,json:function(){return Promise.resolve(null);},text:function(){return Promise.resolve("not sent");}};
+  var ctl=(typeof AbortController!=="undefined")?new AbortController():null;
+  var timer=ctl?setTimeout(function(){ctl.abort();},40000):null;
+  var r,d=null;
+  try{
+    r=await fetch(ADMIN_WRITE_API,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(tenantPayload(Object.assign({idToken:tok},req))),signal:ctl?ctl.signal:undefined});
+    try{d=await r.json();}catch(e){d=null;}
+  }finally{if(timer)clearTimeout(timer);}
+  if(!d||r.status===504||(r.ok&&d.ok!==true))throw new Error("admin write: result unknown (HTTP "+r.status+")");
+  if(!r.ok)notifyIfSessionRevoked({status:r.status,data:d},"いまの変更");
+  return {ok:r.ok,status:r.status,
+    json:function(){return Promise.resolve(r.ok?(req.value===undefined?null:req.value):d);},
+    text:function(){return Promise.resolve(JSON.stringify(d));}};
+}
 async function authFetch(url,opts){
   var _m=String((opts&&opts.method)||"GET").toUpperCase();
   // 非GETに加え、メソッド偽装ヘッダ・GETへのbody添付も「書き込み」として扱う
@@ -1020,10 +1114,15 @@ async function authFetch(url,opts){
     // sandbox は成功を装う（画面上のテスト操作を成立させるため）／デモは失敗を返す
     return _blockedResponse(writePolicy==="sandbox");
   }
+  // ★ 管理画面からの保存は、必ず管理者のトークンで送る（別の役割で直接書くと操作履歴が残らない）。打刻の再送だけは役割を問わない
+  var _needAdmin=_isWrite&&isAdminAuthenticated&&writePolicy==="full"&&!(opts&&opts.tcSrc==="punch");
+  if(_needAdmin&&_adminElevatePromise){try{await _adminElevatePromise;}catch(e){}}
   var tok=await getAuthToken();
   // このリクエストが「端末に保存していたトークン」を使ったかを、送信前に確定させる。
   // 起動時は5本が同時に飛ぶため、応答時点のフラグを見ると先着1本しか復帰できない。
   var _usedRestored=_anonSessRestored;
+  // ★ 管理者の書き込みは RTDB へ直接送らない。サーバ（/api/admin-write）が操作履歴と同時に保存する。
+  if(_isWrite){var _ac=_jwtClaims(tok);if(_ac&&_ac.r==="a")return adminWrite(url,_m,opts);if(_needAdmin)return adminRoleMissing();}
   var authUrl=url+(url.indexOf('?')>=0?'&':'?')+'auth='+tok;
   var res=await fetch(authUrl,opts||{});
   // ★ 端末に保存していた匿名トークンをサーバが拒否した場合だけ、1回だけ取り直して再試行する。
@@ -1039,6 +1138,8 @@ async function authFetch(url,opts){
     }
     var tok2=await getAuthToken(); // single-flight なので同時に走っても取得は1回
     if(tok2&&tok2!==tok){
+      // 取り直す間に管理者で入っていたら、直接書かずに操作履歴を通す
+      if(_isWrite){var _ac2=_jwtClaims(tok2);if(_ac2&&_ac2.r==="a")return adminWrite(url,_m,opts);}
       return fetch(url+(url.indexOf('?')>=0?'&':'?')+'auth='+tok2,opts||{});
     }
   }
@@ -1514,8 +1615,8 @@ function softDeleteRecord(id) {
 // ★ 保存中（通信エラー後の読み直し中を含む）は、同じ日・同じ職員の打刻を変える操作を止める（apvSaveBusy）。
 //   onFail は「編集を始めた時点の控え」へ戻すため、保存中に次の編集を許すと、
 //   1回目の失敗が2回目の編集まで画面上で巻き戻し、サーバと食い違う。
-// ★ 保存中に承認・一括承認・引き戻し（saveApprovals＝全体PUT）が押された場合は、保存が終わってから
-//   その時点の approvals で書く（保存前の内容で上書きしたり、未確定の承認をサーバへ書いたりしない）。
+// ★ 承認・一括承認・引き戻し（saveApprovals）は、変えたキーだけを書く（ほかの管理者の承認に触れない）。
+//   時刻修正の保存中・前の承認の送信中に押された分は、終わってから1回にまとめて書く。
 // ★ 通信エラー（応答が無い）は、サーバに届いたかどうかが分からない。控えへ戻したうえで、
 //   その日・その職員の打刻と承認キーをサーバから読み直して画面をサーバへ合わせる。
 //   読み直せないときは「未確認」として、その日・その職員の操作と、承認の保存（承認ボタン・一括承認・引き戻し）を
@@ -1524,8 +1625,11 @@ var _apvBusy={};          // "日付__氏名" → 保存中・確認中の件数
 var _apvBusyCount=0;
 var _apvPutDeferred=false; // 保存中に saveApprovals が呼ばれた（保存が終わってから書く）
 var _apvUnknown={};       // "日付__氏名" → {staff,date,retrying}：通信エラー後にサーバの状態を確認できていない
-var _apvPutInFlight=0;     // 承認の全体PUT（saveApprovals）の送信中件数
-// ★ 承認データへの書込み（同時保存の PATCH・全体PUT）の開始と完了のたびに進める世代。
+var _apvPutInFlight=0;     // 承認の保存（saveApprovals）の送信中件数（0か1）
+var _apvPending={};        // まだ送っていない承認のキー
+var _apvSending={};        // 送信中の承認のキー
+var _apvNeedResync=false;  // 承認の保存に失敗した（送り終えたらサーバから取り直す）
+// ★ 承認データへの書込み（同時保存・saveApprovals）の開始と完了のたびに進める世代。
 //   承認データを GET で取り直して画面へ反映する経路（定期取得・管理画面の初回読込・_apvResyncApprovals）は
 //   送った時点の世代を控え、応答までに世代が変わっていたら応答を捨てる（書込み前に読んだ古い内容で戻さない）。
 var _apvGen=0;
@@ -1534,14 +1638,14 @@ function _apvHasUnknown(){for(var k in _apvUnknown){if(Object.prototype.hasOwnPr
 function apvSaveBusy(staff,date){
   var key=date+"__"+staff;
   if(_apvUnknown[key]){showAlert(MSG_APV_UNKNOWN);_apvRetryUnknown();return true;}
-  if(_apvBusy[key]||_apvPutInFlight>0){
+  if(_apvBusy[key]||_apvPending[key]||_apvSending[key]){
     showAlert("この日の保存が完了していません。\n少し待ってから操作してください。");
     return true;
   }
   return false;
 }
 // 承認ボタン・引き戻し（key あり）と一括承認（key なし）の入口で使う。
-// 未確認の勤怠がある間は承認の保存そのものを止める（全体PUTで未確認のキーを書かないため）。
+// 未確認の勤怠がある間は承認の保存そのものを止める（サーバの状態が分からないまま書かないため）。
 function apvApprovalBlocked(key){
   if(_apvHasUnknown()){showAlert(MSG_APV_UNKNOWN);_apvRetryUnknown();return true;}
   if(key&&_apvBusy[key]){showAlert("この日の保存が完了していません。\n少し待ってから操作してください。");return true;}
@@ -1562,7 +1666,7 @@ function _apvResyncApprovals(){
     .catch(function(e){console.error("[_apvResyncApprovals] error:",e);});
 }
 function _apvFlushDeferred(){
-  if(_apvBusyCount===0&&!_apvHasUnknown()&&_apvPutDeferred){_apvPutDeferred=false;saveApprovals(approvals);}
+  if(_apvBusyCount===0&&!_apvHasUnknown()&&_apvPutInFlight===0&&_apvPutDeferred){_apvPutDeferred=false;_apvSend();}
 }
 function _apvRelease(key){
   _apvGen++;
@@ -1572,6 +1676,7 @@ function _apvRelease(key){
     _apvBusyCount--;
   }
   _apvFlushDeferred();
+  if(_apvNeedResync&&_apvPutInFlight===0&&_apvBusyCount===0){_apvNeedResync=false;_apvResyncApprovals();}
 }
 // 未確認の日を読み直す（online・操作を止めたとき）。確認できたら止めていた操作を再開する。
 function _apvRetryUnknown(){
@@ -1678,12 +1783,12 @@ function saveRecordWithApproval(rec, approvalKey, onFail, approvalValue) {
           _apvUnknown[approvalKey]={staff:rec.staff,date:rec.date,retrying:false};
           //   保存中に後回しにした承認・引き戻しは書かない（確認まで無期限に待たない）。取り消して伝え、サーバへ合わせる。
           var _dropped=_apvPutDeferred;
-          _apvPutDeferred=false;
+          _apvPutDeferred=false;_apvPending={};
           showAlert("保存できたか確認できませんでした。\n画面を再読み込みしてから確認してください。"+(_dropped?"\n\nこの間に行った承認・引き戻しは保存されていません。再読み込み後にやり直してください。":""));
         }
+        // 取り直しはロックを外し、ほかの承認の送信も終わってから送る（途中で送ると世代が進み、応答が捨てられるため）
+        if(!ok&&_dropped)_apvNeedResync=true;
         _apvRelease(approvalKey);
-        // 取り直しはロックを外した後に送る（外す前に送ると世代が進み、応答が捨てられるため）
-        if(!ok&&_dropped)_apvResyncApprovals();
         render();
       });
     }
@@ -1888,7 +1993,8 @@ function punchOutboxCommit(rec){
   if(!punchOutboxEnabled())return Promise.resolve(false);
   var id=rec&&rec.id;
   if(!id)return Promise.resolve(false);
-  var entry=_punchOutboxNormalize({eventId:id,rec:rec,state:"pending",createdAt:new Date().toISOString(),retryCount:0});
+  // ★ 送る内容は画面の一覧と別の写しにする（未送信のうちに管理者が画面で直しても、打刻そのものは押したときの内容で送る）
+  var entry=_punchOutboxNormalize({eventId:id,rec:JSON.parse(JSON.stringify(rec)),state:"pending",createdAt:new Date().toISOString(),retryCount:0});
   return _punchOutboxIdbPut(entry).then(function(ok){
     if(!ok)return false;
     punchOutbox[entry.eventId]=entry;
@@ -1944,7 +2050,7 @@ function _punchOutboxSendOne(entry,isRetry){
       eventId:entry.eventId,
       serverReceivedAt:{".sv":"timestamp"}
     });
-    return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)})
+    return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),tcSrc:"punch"})
       .then(function(res){
         if(res&&res.ok)return {ok:true};
         var st=(res&&res.status)||0;
@@ -1955,7 +2061,7 @@ function _punchOutboxSendOne(entry,isRetry){
         if(st>=400&&st<500){
           var plain=Object.assign({},payload);
           delete plain.serverReceivedAt;
-          return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(plain)})
+          return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(plain),tcSrc:"punch"})
             .then(function(r2){
               if(r2&&r2.ok)return {ok:true,noServerTime:true};
               var s2=(r2&&r2.status)||0;
@@ -1992,7 +2098,7 @@ function _punchOutboxSendMdocTemp(entry,isRetry){
     if(p.kind)return {ok:false,kind:p.kind};
     if(p.exists)return {ok:true,already:true};
     if(p.gone){console.warn("[punchOutbox] mdoc temp dropped (no parent)",entry.parentId);return {ok:true,already:true,dropped:true};}
-    return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(entry.value)})
+    return authFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(entry.value),tcSrc:"punch"})
       .then(function(res){
         if(res&&res.ok)return {ok:true};
         var st=(res&&res.status)||0;
@@ -2141,7 +2247,7 @@ function punchOutboxMergeInto(arr){
   if(!pend.length)return arr;
   var seen={};
   arr.forEach(function(r){if(r&&r.id)seen[r.id]=true;});
-  pend.forEach(function(e){if(!e.kind&&!seen[e.eventId])arr.push(e.rec);});
+  pend.forEach(function(e){if(!e.kind&&!seen[e.eventId])arr.push(JSON.parse(JSON.stringify(e.rec)));}); // 送る内容と画面の行を共有しない
   // 未送信の朝の温度（MONTHLY-DOCS）は打刻として積まず、その出勤レコードの表示にだけ重ねる（他の人に同じ温度をもう一度聞かない）
   pend.forEach(function(e){
     if(e.kind!=="mdocTemp")return;
@@ -2872,59 +2978,63 @@ function faceCamAfterPunch(type){
 
 
 // ===== tc5_approvals 書込ヘルパー =====
-function saveApprovals(approvalsObj) {
+// keys … 変えた承認のキー（"日付__氏名"）の一覧。いまの approvals の値を、そのキーだけ書く。
+function saveApprovals(keys) {
   if(demoWriteBlocked())return;
-  // ★ この関数は tc5_approvals を「全体PUT」で上書きする。
-  //   取得前のメモリ内容（空）で書くと既存の承認が全件消えるため、
-  //   取得が確認できるまで書き込まない（フェイルクローズ）。
+  // ★ 取得前の画面の内容で書かない（取得が確認できるまで書き込まない。フェイルクローズ）。
   if(!approvalsLoaded){
     console.warn("[saveApprovals] blocked: approvals not loaded");
     showAlert("承認データを読み込めていないため保存できません。\n\n通信状態を確認して画面を再読み込みしてください。");
     return;
   }
-  // ★ 管理者の時刻修正と承認の同時保存（saveRecordWithApproval）が進行中は、全体PUTを後回しにする。
-  //   保存が終わった時点の approvals で _apvRelease() が書く（未確定の承認を書かない・確定した承認を消さない）。
-  //   保存結果を確認できていない勤怠（_apvUnknown）がある間は書かない。後回しにもしない（確認まで無期限に
-  //   待つと、その間の他の管理者の変更を古い内容で上書きするため）。画面の承認はサーバの内容へ戻す。
+  // ★ 保存結果を確認できていない勤怠（_apvUnknown）がある間は書かない。後回しにもしない。画面の承認はサーバの内容へ戻す。
   if(_apvHasUnknown()){
     console.warn("[saveApprovals] blocked: unconfirmed admin edit");
     showAlert(MSG_APV_UNKNOWN);
     _apvResyncApprovals();
     return;
   }
-  if(_apvBusyCount>0){
-    console.log("[saveApprovals] deferred: admin edit save in progress");
-    _apvPutDeferred=true;
-    return;
+  // ★ 保存先のキーに使えない文字（"/" は別の場所になる）を含む氏名は書かない。ほかの人の分は保存する
+  var bad=keys.filter(function(k){return /[.#$\[\]\/%?\\\x00-\x1F\x7F]/.test(k);});
+  if(bad.length){
+    bad.forEach(function(k){if(approvals[k])delete approvals[k];else approvals[k]=true;});
+    showAlert("氏名に使えない記号があるため、承認を保存できません。\n"+bad.map(function(k){return k.split("__").slice(1).join("__");}).filter(function(n,i,a){return a.indexOf(n)===i;}).join("、"));
+    keys=keys.filter(function(k){return bad.indexOf(k)<0;});
+    if(!keys.length)return;
   }
-  var url = FB_URL + "/tc5_approvals.json";
-  console.log("[saveApprovals] called");
-  _lsSet("tc5_approvals", JSON.stringify(approvalsObj));
+  _lsSet("tc5_approvals", JSON.stringify(approvals));
+  keys.forEach(function(k){_apvPending[k]=true;});
+  _apvPutDeferred=true;   // 時刻修正の保存中・前の承認の送信中なら、終わってからまとめて送る
+  _apvFlushDeferred();
+}
+function _apvSend() {
+  var body={};
+  Object.keys(_apvPending).forEach(function(k){body[k]=approvals[k]?true:null;});
+  _apvSending=_apvPending;_apvPending={};
+  if(!Object.keys(body).length)return;
   savingCount++;
   _apvGen++;
-  _apvPutInFlight++; // ★ 送信中は管理者の同時保存を始めさせない（サーバで PUT が後に着くと自動承認を消すため）
-  authFetch(url, {
-    method: "PUT",
+  _apvPutInFlight++;
+  var done=function(failed){
+    savingCount--;
+    _apvPutInFlight--;
+    _apvGen++;
+    _apvSending={};
+    if(failed){_apvNeedResync=true;showAlert("保存に失敗しました。通信状態を確認して再度実行してください。");}
+    _apvFlushDeferred();
+    // 保存できていない承認を画面に残さない。待っていた分を送っている間の取り直しは捨てられるので、送り終えてから行う
+    if(_apvNeedResync&&_apvPutInFlight===0&&_apvBusyCount===0){_apvNeedResync=false;_apvResyncApprovals();}
+  };
+  authFetch(FB_URL + "/tc5_approvals.json", {
+    method: "PATCH",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(approvalsObj)
+    body: JSON.stringify(body)
   }).then(function(res) {
-    savingCount--;
-    _apvPutInFlight--;
-    _apvGen++;
-    if (!res.ok) {
-      res.text().catch(function(){return "";}).then(function(t) {
-        console.error("[saveApprovals] HTTP", res.status, t);
-        showAlert("保存に失敗しました。通信状態を確認して再度実行してください。");
-      });
-    } else {
-      console.log("[saveApprovals] OK");
-    }
-  }).catch(function(e) {
-    savingCount--;
-    _apvPutInFlight--;
-    _apvGen++;
+    if(!res.ok)console.error("[saveApprovals] HTTP", res.status);
+    done(!res.ok);
+  }, function(e) {
     console.error("[saveApprovals] network error:", e);
-    showAlert("保存に失敗しました。通信状態を確認して再度実行してください。");
+    done(true);
   });
 }
 
@@ -3535,8 +3645,7 @@ function ensureAdminData(){
     loadAdminTokenState()
   ]).then(function(r){
     var changed=false;
-    // ★ tc5_approvals は saveApprovals が「全体PUT」で保存する。
-    //   取得できていない状態で承認操作をすると既存の承認が全消えするため、
+    // ★ 承認を取得できていない状態では、どれが承認済みか分からないまま保存することになるため、
     //   approvalsLoaded が真になるまで書き込みを止める（saveApprovals 側で判定）。
     var _apvFresh=(_apvG===_apvGen&&!_apvPutDeferred&&_apvPutInFlight===0); // 取得中に承認の書込みがあった応答は使わない
     if(_apvFresh&&r[0]&&typeof r[0]==="object"){approvals=r[0];Object.keys(_apvBusy).forEach(function(k){approvals[k]=true;});_lsSet("tc5_approvals",JSON.stringify(approvals));approvalsLoaded=true;changed=true;} // 同時保存中の日は保存どおり承認済みで表示する
@@ -3738,12 +3847,12 @@ function listenFirebase() {
     // ★ 送った時点の承認書込みの世代を控え、応答までに書込みがあれば応答を捨てる（書込み前の古い内容で戻さない）
     var _apvG=_apvGen;
     authFetch(FB_URL + "/tc5_approvals.json")
-      // ★ エラー応答（401 等の {"error":...}）を承認データとして取り込まない（全体PUTで承認を消すため）
+      // ★ エラー応答（401 等の {"error":...}）を承認データとして取り込まない（画面の承認が壊れるため）
       .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(val){
         if(val===null)val={}; // 成功で null＝承認0件（_apvResyncApprovals と同じ扱い。下の保存中・世代の確認はそのまま効く）
         if(!val || typeof val!=="object")return;
-        // ★ 管理者の同時保存中（_apvBusyCount>0）・承認の全体PUTを後回し中（_apvPutDeferred）・取得後に書込みがあった（世代違い）ときは
+        // ★ 管理者の同時保存中（_apvBusyCount>0）・承認の保存を後回し中（_apvPutDeferred）・取得後に書込みがあった（世代違い）ときは
         //   差し替えない。approvalsLoaded も「実際に差し替えた／既に一致していた」ときだけ立てる（使わなかった応答では立てない）。
         if(savingCount!==0 || _apvG!==_apvGen || _apvBusyCount!==0 || _apvPutDeferred)return;
         approvalsLoaded=true;
@@ -3753,9 +3862,11 @@ function listenFirebase() {
           if(!document.querySelector('.time-edit-wrap')&&!mileageBlocksRerender()&&!devWatchEditing()&&!_paidLeaveRenderGuard&&!monthlyDaysEditing) render();
         }
       }).catch(function(){});
+    var _wrG=_adminWriteGen; // 保存と重なった応答では画面を戻さない（adminPollStale）
     authFetch(FB_URL + "/tc5_correction_requests.json")
       .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
       .then(function(val){
+        if(adminPollStale(_wrG))return;
         // 応答が成功で中身が null＝申請が0件。端末の古い控えを残さないよう空配列として反映する
         if(val===null)val=[];
         if(val){
@@ -3773,6 +3884,7 @@ function listenFirebase() {
       authFetch(FB_URL+"/tc5_paid_leave_requests.json")
         .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);return r.json();})
         .then(function(val){
+          if(adminPollStale(_wrG))return;
           if(val===null)val=[]; // 成功で null＝申請0件
           if(val){
             var arr=typeof val==="object"&&!Array.isArray(val)?Object.values(val):val;
@@ -3906,6 +4018,19 @@ select:focus,input:focus{border-color:var(--brand);box-shadow:0 0 0 2px rgba(30,
 .sum-row:hover{background:var(--brand-bg);}
 .staff-row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;font-size:.83rem;border-bottom:1px solid #e9ecef;}
 .btn-del{background:transparent;color:#8496a7;font-size:.72rem;border-radius:2px;padding:3px 7px;border:1px solid #e9ecef;}
+.aud-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px;}
+.aud-form label{font-size:.9rem;font-weight:700;color:#334155;min-width:0;}
+.aud-form input,.aud-form select{display:block;width:100%;box-sizing:border-box;min-height:44px;margin-top:4px;padding:8px;font-size:16px;font-family:inherit;border:1px solid #adb5bd;border-radius:2px;background:#fff;}
+.aud-btn{display:block;width:100%;min-height:44px;background:var(--brand);color:#fff;border:none;border-radius:2px;font-size:1rem;font-weight:700;font-family:inherit;cursor:pointer;}
+.aud-sub{background:#fff;color:var(--brand);border:1px solid #adb5bd;margin-top:10px;}
+.aud-item{padding:12px 0;border-bottom:1px solid #d5dae1;font-size:.95rem;line-height:1.6;color:#0f172a;overflow-wrap:anywhere;}
+.aud-head{display:flex;flex-wrap:wrap;gap:0 14px;}
+.aud-op{font-size:1.05rem;font-weight:700;}
+.aud-ch span{color:#475569;}
+.aud-more,.aud-acts button{min-height:44px;padding:8px 12px;background:#fff;color:#0f172a;border:1px solid #adb5bd;border-radius:2px;font-size:.95rem;font-weight:700;font-family:inherit;cursor:pointer;}
+.aud-more{margin-top:8px;}
+.aud-cond{font-size:.95rem;color:#334155;margin-bottom:10px;overflow-wrap:anywhere;}
+.aud-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;}
 .empty{color:#8496a7;font-size:.83rem;text-align:center;padding:20px 0;}
 .center{text-align:center;}
 .hrm-row:hover{background:var(--brand-bg)!important;}
@@ -4164,6 +4289,7 @@ function showModal(opts){
   //   月次確定の確認メッセージは職員名を最大20行並べるため、スマホでは実際に画面を超える。
   card.style.cssText="background:#fff;border-radius:2px;padding:24px;max-width:340px;width:100%;border:1px solid #adb5bd;max-height:calc(100vh - 32px);overflow-y:auto;";
   if(opts.title){var ttl=document.createElement("div");ttl.style.cssText="font-size:1rem;font-weight:900;color:#0f172a;margin-bottom:12px;";ttl.textContent=opts.title;card.appendChild(ttl);}
+  if(opts.big){var bg=document.createElement("div");bg.style.cssText="font-size:2.2rem;font-weight:900;color:#0f172a;text-align:center;margin-bottom:12px;";bg.textContent=opts.big;card.appendChild(bg);}
   var msg=document.createElement("div");msg.style.cssText="font-size:.92rem;color:#0f172a;line-height:1.6;margin-bottom:20px;white-space:pre-line;";msg.textContent=opts.message;card.appendChild(msg);
   if(opts.warn){var wn=document.createElement("div");wn.style.cssText="font-size:.92rem;font-weight:700;color:#dc2626;line-height:1.6;margin:-8px 0 20px;white-space:pre-line;";wn.textContent=opts.warn;card.appendChild(wn);}
   var row=document.createElement("div");row.style.cssText="display:flex;gap:10px;";
@@ -4171,7 +4297,7 @@ function showModal(opts){
   if(!opts.alertOnly){var cnl=document.createElement("button");cnl.textContent=opts.cancelLabel||"キャンセル";cnl.style.cssText="flex:1;background:#dde1e7;color:#475569;border:1px solid #adb5bd;padding:11px;border-radius:2px;font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;";cnl.onclick=function(){close();if(opts.onCancel)opts.onCancel();};row.appendChild(cnl);}
   var ok=document.createElement("button");ok.textContent=opts.okLabel||"OK";ok.style.cssText="flex:1;background:var(--brand);color:#fff;border:none;padding:11px;border-radius:2px;font-size:.9rem;font-weight:700;cursor:pointer;font-family:inherit;";ok.onclick=function(){close();if(opts.onOK)opts.onOK();};row.appendChild(ok);
   card.appendChild(row);ov.appendChild(card);
-  ov.onclick=function(e){if(e.target===ov){close();if(opts.onCancel)opts.onCancel();}};
+  ov.onclick=function(e){if(e.target===ov&&!opts.keep){close();if(opts.onCancel)opts.onCancel();}};
   // 赤字の注意があるときは、Enter で進まないよう「戻る」側を選んだ状態で開く
   document.body.appendChild(ov);((opts.warn&&cnl)?cnl:ok).focus();
 }
@@ -5026,6 +5152,20 @@ function saveData(k,v){
   saveToFirebase(k, v);
 }
 
+// 穂乃味のスタッフPINは、変えた人の分だけを書く（手元の一覧で全員分を置き換えない）。
+// 1人なら PUT（本人の登録・旧形式からの移行を含む）、改名は新旧の2人分を1回で書く。
+function savePins(names){
+  if(demoWriteBlocked())return;
+  var one=names.length===1,body={};
+  names.forEach(function(n){body[n]=staffPins[n]||null;});
+  authFetch(FB_URL+"/tc5_pins"+(one?"/"+encodeURIComponent(names[0]):"")+".json",{
+    method:one?"PUT":"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(one?body[names[0]]:body)
+  }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);}).catch(function(e){
+    console.error("[savePins]",e&&e.message);
+    showAlert("保存に失敗しました。通信状態を確認して再度実行してください。");
+  });
+}
+
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 // JS文字列コンテキスト用: JSエスケープ → HTMLエスケープ の二段。onclick="fn(&#39;…&#39;)" の内側で使う
 function escJs(s){return esc(String(s==null?"":s).replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/\r/g,"\\r").replace(/\n/g,"\\n"));}
@@ -5071,8 +5211,8 @@ var recordsStale=false;
 // 出勤日を取りこぼしたまま保存してしまう）。
 var monthRecordsReady=false;
 // 起動時に取得しないノードの「取得済み」フラグ。未取得のまま書き込むと
-// 既存データを消す経路（tc5_approvals の全体PUT 等）があるため、書込側でこれを必ず確認する。
-var approvalsLoaded=false;      // tc5_approvals（全体PUTで保存するため特に重要）
+// 既存データを消す経路（一覧をまとめて書く保存）があるため、書込側でこれを必ず確認する。
+var approvalsLoaded=false;      // tc5_approvals（取得前は承認を保存しない）
 var monthlyDaysLoaded=false;    // tc5_monthly_days_import
 var reviewStatusLoaded=false;   // tc5_monthly_review_status
 var mealsLoaded=false;          // tc5_meals / tc5_meal_confirmations
@@ -7298,7 +7438,7 @@ function _renderInner(){
         var _v=validateAttendanceRecord(_nm,_dk,_sr);
         if(!_v.valid){showAlert("承認できません\n\n理由：\n・"+_nm+"："+_v.reason);return;}
         b.disabled=true;
-        approvals[_dk+"__"+_nm]=true;saveApprovals(approvals);render();
+        approvals[_dk+"__"+_nm]=true;saveApprovals([_dk+"__"+_nm]);render();
       };
     });
     document.querySelectorAll(".btn-withdraw").forEach(function(b){
@@ -7306,7 +7446,7 @@ function _renderInner(){
         if(b.disabled)return;
         if(apvApprovalBlocked(b.dataset.dk+"__"+b.dataset.nm))return;
         b.disabled=true;
-        delete approvals[b.dataset.dk+"__"+b.dataset.nm];saveApprovals(approvals);render();
+        delete approvals[b.dataset.dk+"__"+b.dataset.nm];saveApprovals([b.dataset.dk+"__"+b.dataset.nm]);render();
       };
     });
     var bulkBtn=document.getElementById("btn-bulk-approve-detail");
@@ -7324,7 +7464,7 @@ function _renderInner(){
         });
         if(!_approved.length){showAlert("承認できるデータがありません\n\n打刻漏れのため未承認："+_skipped.length+"件");return;}
         _approved.forEach(function(dk){approvals[dk+"__"+nm]=true;});
-        saveApprovals(approvals);
+        saveApprovals(_approved.map(function(dk){return dk+"__"+nm;}));
         showAlert("承認済み："+_approved.length+"件\n打刻漏れのため未承認："+_skipped.length+"件",function(){render();});
       });
     };
@@ -8048,7 +8188,8 @@ function _renderInner(){
         +'<button id="btn-add-loc" style="background:var(--brand);color:#fff;border:none;padding:8px 16px;border-radius:2px;font-size:.85rem;font-weight:700;cursor:pointer;font-family:inherit;width:100%;">＋ 拠点追加</button>'
         +'</div></div>'
         // 管理者PIN／管理者トークンはデモ画面には描画しない（値の露出と変更導線を断つ）
-        +(demoMode?'':''
+        // 変更できるのは社長（代表管理者）とシステム管理者だけ（サーバも拒否する）
+        +(!isOwnerAdmin()?'':''
         +'<div class="admin-card">'
         // ★ システム管理者でログイン中は、この欄が「その会社の管理者PIN」であることをはっきり書く（システム管理者PINと取り違えない）
         +'<div class="admin-title">'+(isSystemAdmin?esc((TENANT.legacy?"穂乃味":TENANT.displayName)+"の管理者PIN変更"):'管理者PIN設定')+'</div>'
@@ -9516,6 +9657,8 @@ function _renderInner(){
 
     // 移動距離申請（独立モジュール。既存タブのデータには一切触れない）
     if(adminTab==="mileage"&&!tenantFeature("mileage"))adminTab="records";
+    if(adminTab==="audit"&&isOwnerAdmin())tc=auditTabHtml();
+    if(adminTab==="admins"&&isOwnerAdmin())tc=adminsTabHtml();
     if(adminTab==="mileage"){
       tc=mileageAdminCardHtml();
     }
@@ -9550,7 +9693,7 @@ function _renderInner(){
       +tenantBrandBarHtml()
       +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">'
       +'<div style="display:flex;align-items:center;gap:10px;">'+honomiLogoHtml(48,"hn-logo-admin")
-      +'<div class="admin-title" style="font-size:1.1rem;font-weight:900;">管理者メニュー'+(demoMode?' <span style="background:#f59e0b;color:#fff;font-size:.62rem;padding:2px 8px;border-radius:10px;vertical-align:middle;font-weight:700;">デモ</span>':"")+'</div></div>'
+      +'<div class="admin-title" style="font-size:1.1rem;font-weight:900;">管理者メニュー'+adminWhoHtml()+(demoMode?' <span style="background:#f59e0b;color:#fff;font-size:.62rem;padding:2px 8px;border-radius:10px;vertical-align:middle;font-weight:700;">デモ</span>':"")+'</div></div>'
       +(demoMode
         ?'<button class="admin-close-btn" data-demo-allow="1" style="background:#ede9fe;color:#5b21b6;font-size:.82rem;padding:7px 14px;border-radius:2px;border:1px solid #c4b5fd;cursor:pointer;font-family:inherit;font-weight:700;" onclick="openStaffDemoPicker()">🧪 スタッフ画面をテスト</button>'
         :'<button class="admin-close-btn" style="background:#dde1e7;color:#8796a7;font-size:.82rem;padding:7px 14px;border-radius:2px;border:1px solid #adb5bd;cursor:pointer;font-family:inherit;font-weight:700;" onclick="closeAdminMenu()">← 閉じる</button>')
@@ -9577,6 +9720,8 @@ function _renderInner(){
       // 会社ごとの機能フラグ（TENANT_CONFIGS.features）。無効な会社ではタブ自体を出さない（サーバも拒否する）
       +(tenantFeature("mileage")?'<button class="tab-btn '+(adminTab==="mileage"?"tab-on":"tab-off")+'" onclick="setTab(\'mileage\')">移動距離</button>':'')
       +(demoMode?'':'<button class="tab-btn '+(adminTab==="csvImport"?"tab-on":"tab-off")+'" onclick="setTab(\'csvImport\')">CSV一括登録</button>')
+      +(isOwnerAdmin()?'<button class="tab-btn '+(adminTab==="audit"?"tab-on":"tab-off")+'" onclick="setTab(\'audit\')">操作履歴</button>'
+        +'<button class="tab-btn '+(adminTab==="admins"?"tab-on":"tab-off")+'" onclick="setTab(\'admins\')">管理者の登録</button>':'')
       +'</div>'
       +'</div>'+tc;
 
@@ -9659,7 +9804,7 @@ function _renderInner(){
         if(!_v.valid){showAlert("承認できません\n\n理由：\n・"+_nm+"："+_v.reason);return;}
         b.disabled=true;
         approvals[_dk+"__"+_nm]=true;
-        saveApprovals(approvals);render();
+        saveApprovals([_dk+"__"+_nm]);render();
       };
     });
 
@@ -9681,7 +9826,7 @@ function _renderInner(){
           });
           if(!_approved.length){showAlert("承認できるデータがありません\n\n打刻漏れのため未承認："+_skipped.length+"件");return;}
           _approved.forEach(function(p){approvals[p.date+"__"+p.staff]=true;});
-          saveApprovals(approvals);render();
+          saveApprovals(_approved.map(function(p){return p.date+"__"+p.staff;}));render();
           showAlert("承認済み："+_approved.length+"件\n打刻漏れのため未承認："+_skipped.length+"件");
         });
       } else {
@@ -9701,7 +9846,7 @@ function _renderInner(){
           });
           if(!_approved.length){showAlert("承認できるデータがありません\n\n打刻漏れのため未承認："+_skipped.length+"件");return;}
           _approved.forEach(function(s){approvals[selDate+"__"+s.name]=true;});
-          saveApprovals(approvals);render();
+          saveApprovals(_approved.map(function(s){return selDate+"__"+s.name;}));render();
           showAlert("承認済み："+_approved.length+"件\n打刻漏れのため未承認："+_skipped.length+"件");
         });
       }
@@ -9789,7 +9934,7 @@ function _renderInner(){
         if(apvApprovalBlocked(b.dataset.dk+"__"+b.dataset.nm))return;
         b.disabled=true;
         delete approvals[b.dataset.dk+"__"+b.dataset.nm];
-        saveApprovals(approvals);render();
+        saveApprovals([b.dataset.dk+"__"+b.dataset.nm]);render();
       };
     });
     // 有給管理 — 承認
@@ -10346,11 +10491,17 @@ function _renderInner(){
           // ★ localStorage を直呼びしない。クォータ超過で例外が投げられると、
           //   メモリ上の氏名だけ書き換わった状態で Firebase への PATCH 前に中断する。
           _lsSet("tc5_records",JSON.stringify(records));
-          renamedIds.forEach(function(rid){
-            authFetch(FB_URL+"/tc5_records/"+rid+".json",{
-              method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({staff:newN})
-            }).catch(function(e){console.error("FB patchRecord error:",e);});
-          });
+          // 打刻は1回の更新でまとめて付け替える（全部成功か全部失敗。操作履歴も1件にまとまる）
+          if(renamedIds.length){
+            var recPatch={};
+            renamedIds.forEach(function(rid){recPatch[rid+"/staff"]=newN;});
+            authFetch(FB_URL+"/tc5_records.json",{
+              method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(recPatch)
+            }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);}).catch(function(e){
+              console.error("FB rename records error:",e);
+              showAlert("打刻の氏名の付け替えに失敗しました。画面を再読み込みして確認してください。");
+            });
+          }
           // approvals: 旧名キーを削除し新名キーを追加する PATCH（全量PUT を避ける）
           var na={},patchData={},oldSuffix="__"+orig;
           Object.keys(approvals).forEach(function(k){
@@ -10377,7 +10528,7 @@ function _renderInner(){
           }
           if(staffPins[orig]){
             // ★ 新会社の tc5_pins（登録済みフラグ）はサーバが付け替える（クライアントは書けない）
-            staffPins[newN]=staffPins[orig];delete staffPins[orig];if(TENANT.legacy)saveData("tc5_pins",staffPins);
+            staffPins[newN]=staffPins[orig];delete staffPins[orig];if(TENANT.legacy)savePins([newN,orig]);
             // 改名時は新認証側の登録名も付け替える（現行の tc5_pins 付け替えと同じ扱い）
             renamePinInAuthz(orig,newN);
           }
@@ -10429,7 +10580,7 @@ function _renderInner(){
         var _k=mstKeyOf(cur,s);
         wr=mstSame("tc5_staff",_k,orig).then(function(same){
           if(same!==true)return {ok:false,status:mstSameFail(same)};
-          return mstWrite("tc5_staff",_k,"PUT",s).then(function(st){return {ok:mstOk(st),status:st,cur:cur};});
+          return mstWrite("tc5_staff",_k,"PUT",s,false,orig).then(function(st){return {ok:mstOk(st),status:st,cur:cur};});
         });
       } else {
         // 追加: 末尾の次の添字へ「無ければ書く」。同時に他端末が足していたら取り直して同名を再確認する
@@ -10550,6 +10701,8 @@ function _renderInner(){
             :"管理者として認証されていないため変更できません。\n管理者PINで入り直してから操作してください");
         } else if(r.status===400&&r.data&&r.data.error==="same_as_system_pin"){
           showAlert("システム管理者PINと同じ値は使えません。別の値にしてください");
+        } else if(r.status===400&&r.data&&r.data.error==="same_as_member_pin"){
+          showAlert("このPINは使えません。別の値にしてください");
         } else if(r.status===503){
           showAlert("認証の準備が完了していないため変更できません");
         } else {
@@ -10593,7 +10746,9 @@ function _renderInner(){
           // ★ サーバは変更時刻より前の管理者セッションを失効させる（漏えいした旧URLで
           //   入った第三者を締め出すため）。いま操作している自分自身も対象になるので、
           //   新トークンで即座に張り直して自己ロックアウトを避ける。
-          var _re2=await establishSession("admin",{adminToken:v},12000);
+          //   ★ 管理者URLで入り直すと「共有」になり社長の画面が使えなくなるため、サーバが返した同じ立場のトークンで張り直す。
+          var _re2=false;
+          try{await exchangeCustomToken(r.data.customToken,12000);_re2=true;}catch(e){}
           showAlert(_re2?"管理者トークンを更新しました（サーバ保管）\n以前のトークンのURLは使えなくなります。"
                         :"管理者トークンを更新しました（サーバ保管）\n新しいURLまたは管理者PINで入り直してください。");
         } else if(r.status===403){
@@ -10630,7 +10785,7 @@ function _renderInner(){
         method:"PUT",
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify(rec)
-      }).then(function(){
+      }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);return res;}).then(function(){
         if(!viewerTokensList)viewerTokensList=[];
         viewerTokensList.push(Object.assign({token:token},rec));
         showAlert("トークンを発行しました");
@@ -10652,7 +10807,7 @@ function _renderInner(){
           method:"PUT",
           headers:{"Content-Type":"application/json"},
           body:JSON.stringify(!cur)
-        }).then(function(){
+        }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);return res;}).then(function(){
           if(viewerTokensList){
             var vt=viewerTokensList.find(function(t){return t.token===tok;});
             if(vt)vt.enabled=!cur;
@@ -10668,7 +10823,7 @@ function _renderInner(){
         showConfirm("「"+nm+"」のトークンを削除しますか？",function(){
           authFetch(FB_URL+"/viewerTokens/"+tok+".json",{
             method:"DELETE"
-          }).then(function(){
+          }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);return res;}).then(function(){
             if(viewerTokensList)viewerTokensList=viewerTokensList.filter(function(t){return t.token!==tok;});
             showAlert("削除しました");
             render();
@@ -11146,7 +11301,8 @@ async function closeAdminMenu(){
   if(_adminReleasing)return;
   var _busy=true;
   //   承認の結果不明（_apvHasUnknown）は既存の案内どおり再読み込みで解消する状態なので待たない（待つと閉じられなくなる）。
-  try{_busy=_appWritesInFlight>0||savingCount>0||_apvBusyCount>0||_apvPutInFlight>0||(_apvPutDeferred&&!_apvHasUnknown());}catch(e){_busy=true;}
+  // 操作履歴を読んでいるだけなら閉じられる（_auditReads）
+  try{_busy=_appWritesInFlight-_auditReads>0||savingCount>0||_apvBusyCount>0||_apvPutInFlight>0||(_apvPutDeferred&&!_apvHasUnknown());}catch(e){_busy=true;}
   if(_busy){showAlert("保存中です。\n少し待ってから、もう一度「閉じる」を押してください。");return;}
   if(isAdminAuthenticated){
     _adminReleasing=true;_adminReleaseOverlay(true);
@@ -12352,7 +12508,7 @@ async function adminSavePin(nm,pin){
   var _prevPin=getStoredPin(nm).plain||""; // 上書き前に控える（新認証側の経路(b)用）
   var h=await hashPin(pin);
   staffPins[nm]={hash:h,plain:pin};
-  saveData("tc5_pins",staffPins);
+  savePins([nm]);
   // 変更を新認証側へ即時反映（現行の保存動作・画面はそのまま。await しない）。
   // 管理者ロールの確立を待ってから送る。取れていなくても _prevPin で通る。
   (function(_n,_p,_c){
@@ -12360,6 +12516,372 @@ async function adminSavePin(nm,pin){
   })(nm,pin,_prevPin);
   render();
   showAlert(nm+"のPINを設定しました");
+}
+
+// 見出しの下に、だれとして操作しているかを出す（操作が記録されることを本人に伝える）
+function adminWhoHtml(){
+  if(demoMode||_authRole!=="a"||!_authClaims||!_authClaims.adminName)return "";
+  return '<div style="font-size:.85rem;font-weight:700;color:#475569;letter-spacing:0;">操作を記録中：'+esc(_authClaims.adminName)+'</div>';
+}
+// ===== 管理者の個人識別と操作履歴（社長専用の画面）=====
+// ★ 権限の判定はサーバ（/api/admin-audit）が行う。ここの isOwnerAdmin() は表示の出し分けだけ。
+var ADMIN_AUDIT_API="https://timecard-rho.vercel.app/api/admin-audit";
+var AUDIT_OPS=[["rec_edit","打刻の修正"],["rec_add","打刻の追加"],["rec_del","打刻の削除"],["rec_punch","端末に残っていた打刻の送信"],
+  ["approve","勤怠の承認"],["unapprove","承認の取消"],["staff_add","従業員の追加"],["staff_edit","従業員情報の変更"],["staff_del","従業員の削除"],
+  ["staff_pin","スタッフPINの変更"],["staff_pin_view","スタッフPINの確認"],["facility","施設設定の変更"],["dept","部門の変更"],
+  ["correction","修正申請の処理"],["leave_req","有給申請の処理"],["leave_bal","有給残日数の変更"],["monthly_days","月別出勤日数の変更"],
+  ["review","月次精査の変更"],["meal","賄いの変更"],["document","資料の変更"],["share_url","閲覧用・デモURLの変更"],["notice","本人へのお知らせ"],
+  ["mileage","移動距離の変更"],["device","端末の見守り設定の変更"],["login_fail","管理者PINの入力ミスが続いた"],["admin","管理者の追加・変更"],["admin_auth","管理者PIN・URLの変更"],
+  ["tenant","会社の利用状態の変更"],["other","その他の変更"]];
+function auditOpLabel(k){for(var i=0;i<AUDIT_OPS.length;i++){if(AUDIT_OPS[i][0]===k)return AUDIT_OPS[i][1];}return "その他の変更";}
+function isOwnerAdmin(){return !demoMode&&!viewerMode&&_authRole==="a"&&!!(_authClaims&&_authClaims.owner===true);}
+var auditSt={admins:null,ownerLabel:"社長",adminsErr:"",adminsLoading:false,busy:false,
+  items:null,cursor:null,loading:false,err:"",seq:0,open:{},
+  f:{from:"",to:"",aid:"",fac:"",staff:"",op:""}};
+// 管理者が替わったら、前の人が見ていた内容をメモリに残さない
+function auditReset(){
+  auditSt.seq++;auditSt.admins=null;auditSt.adminsErr="";auditSt.adminsLoading=false;auditSt.busy=false;
+  auditSt.items=null;auditSt.cursor=null;auditSt.loading=false;auditSt.err="";auditSt.open={};
+  auditSt.f={from:"",to:"",aid:"",fac:"",staff:"",op:""};auditSt.q=null;auditSt.filter=false;
+}
+var _auditReads=0; // 送信中の読み取りの数（「保存中」に数えないため）
+async function auditApi(action,params){
+  var read=action==="history"||action==="changes"||action==="admins",sent=false;
+  var ctl=(typeof AbortController!=="undefined")?new AbortController():null;
+  var timer=ctl?setTimeout(function(){ctl.abort();},25000):null;
+  try{
+    var tok=await getAuthToken();
+    if(read){_auditReads++;sent=true;}
+    var r;
+    try{r=await fetch(ADMIN_AUDIT_API,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(tenantPayload(Object.assign({idToken:tok,action:action},params||{}))),signal:ctl?ctl.signal:undefined});
+    }finally{if(sent)_auditReads--;}
+    var d=null;try{d=await r.json();}catch(e){d=null;}
+    return {ok:r.ok&&!!d,status:r.status,data:d};
+  }catch(e){return {ok:false,status:0,data:null};}
+  finally{if(timer)clearTimeout(timer);}
+}
+function auditErrText(r){
+  var c=r&&r.data&&r.data.error;
+  if(c==="same_name")return "同じ名前の管理者がすでにいます";
+  if(c==="bad_name")return "名前を入力してください";
+  if(c==="too_many")return "管理者はこれ以上追加できません";
+  if(c==="bad_period")return "期間を確認してください";
+  if(r&&(r.status===401||r.status===403))return "この操作はできません。管理者PINで入り直してください";
+  return "通信できませんでした。もう一度お試しください";
+}
+function auditShown(){return screen==="admin"&&(adminTab==="audit"||adminTab==="admins");}
+function auditLoadAdmins(){
+  if(auditSt.adminsLoading)return;
+  var seq=auditSt.seq;auditSt.adminsLoading=true;auditSt.adminsErr="";
+  auditApi("admins").then(function(r){
+    if(seq!==auditSt.seq)return;
+    auditSt.adminsLoading=false;
+    if(r.ok){auditSt.admins=r.data.admins||[];auditSt.ownerLabel=r.data.ownerLabel||"社長";}
+    else auditSt.adminsErr=auditErrText(r);
+    if(auditShown())render();
+  });
+}
+function auditLoad(more){
+  if(auditSt.loading)return;
+  var seq=auditSt.seq;
+  auditSt.loading=true;auditSt.err="";auditSt.stop=false;
+  if(!more){auditSt.items=null;auditSt.cursor=null;auditSt.open={};}
+  render();
+  // ★ 続きは、最初に検索した条件で読む（途中で変えた条件の結果を混ぜない）
+  if(!more||!auditSt.q)auditSt.q=Object.assign({},auditSt.f);
+  var q=auditSt.q;
+  var next=function(){
+    auditApi("history",Object.assign({},q,auditSt.cursor?{cursor:auditSt.cursor}:{})).then(function(r){
+      if(seq!==auditSt.seq)return;
+      var got=r.ok?(r.data.items||[]):[];
+      if(r.ok){auditSt.items=(auditSt.items||[]).concat(got);auditSt.cursor=r.data.cursor||null;}
+      else auditSt.err=auditErrText(r);
+      // 条件に合う操作がまだ見つからなければ、押し直さなくても続きを探す
+      if(r.ok&&!got.length&&auditSt.cursor&&!auditSt.stop&&auditShown()){
+        var e=document.getElementById("aud-prog");if(e)e.textContent=auditProg();
+        e=document.getElementById("aud-stop");if(e)e.style.display="";
+        next();return;
+      }
+      auditSt.loading=false;
+      if(auditShown())render();
+    });
+  };
+  next();
+}
+function auditProg(){return auditSt.cursor?auditWhen(parseInt(auditSt.cursor,10)).split(" ")[0]+" まで探しました…":"読込中…";}
+// 変更が多くて一覧では途中までしか届いていない1件の、残りを取りに行く
+function auditLoadRest(key){
+  var it=(auditSt.items||[]).filter(function(x){return x.key===key;})[0];
+  if(!it||!it.cut||it.busy)return;
+  var seq=auditSt.seq,all=[];it.busy=true;
+  var step=function(off){
+    auditApi("changes",{key:key,off:off}).then(function(r){
+      if(seq!==auditSt.seq)return;
+      if(!r.ok){it.busy=false;auditSt.open[key]=false;showAlert(auditErrText(r));render();return;}
+      all=all.concat(r.data.changes||[]);
+      if(r.data.next){step(r.data.next);return;}
+      it.ch=JSON.stringify(all);it.rows=null;it.cut=false;it.busy=false;
+      if(auditShown())render();
+    });
+  };
+  step(0);
+}
+function auditSearch(){
+  ["from","to","aid","fac","staff","op"].forEach(function(k){var e=document.getElementById("aud-"+k);if(e)auditSt.f[k]=String(e.value||"").trim();});
+  monthlyDaysEditing=false;
+  if(!auditSt.f.from||!auditSt.f.to||auditSt.f.from>auditSt.f.to){showAlert("期間を確認してください");return;}
+  auditSt.filter=false; // 結果がすぐ見えるように閉じる
+  auditLoad(false);
+}
+// 変更した場所と値を、読める言葉にする
+var AUDIT_NODE={tc5_records:"打刻",tc5_approvals:"承認",tc5_staff:"従業員",tc5_pins:"スタッフPIN",tc_master_depts:"部門",master:"施設",
+  tc5_correction_requests:"修正申請",tc5_paid_leave_requests:"有給申請",tc5_paid_leave_balances:"有給残日数",tc5_monthly_days_import:"月別出勤日数",
+  tc5_monthly_review_status:"月次精査",tc5_meals:"賄い",tc5_meal_confirmations:"賄いの確認",tc5_staff_notifications:"お知らせ",documents:"資料",
+  viewerTokens:"閲覧用URL",demoTokens:"デモURL",staffDemoTokens:"スタッフテストURL",demoIssuedViewerTokens:"閲覧用URL",config:"設定",
+  mileage:"移動距離",devmon:"端末の見守り",tenantReg:"会社",authz:"認証"};
+var AUDIT_FIELD={date:"日付",time:"時刻",type:"種類",staff:"氏名",name:"名前",deleted:"削除",workFacility:"勤務施設",facilityName:"打刻施設",
+  homeFacility:"所属施設",fromFacility:"移動元",isSupportWork:"応援",adjustReasonLabel:"修正理由",adjustComment:"コメント",location:"施設",dept:"部門",
+  employeeId:"社員番号",employmentType:"雇用形態",hireDate:"入社日",retireDate:"退職日",status:"状態",role:"役職",weeklyWorkDays:"週所定労働日数",
+  yomi:"よみ",lastName:"姓",firstName:"名",canSupportWork:"応援あり",mealRequired:"賄い",facePhoto:"顔撮影",shiftTypes:"シフト",
+  remainDays:"残日数",grantedDays:"付与日数",usedDays:"消化日数",grantDate:"付与日",expiresAt:"期限",enabled:"有効",active:"有効",
+  startDate:"開始日",endDate:"終了日",requestedTime:"申請時刻",staffName:"氏名",facility:"施設",ratePerKm:"km単価",km:"距離",radiusM:"半径",token:"トークン",timestamp:"勤務時間の計算に使う時刻",wageType:"給与の扱い",reviewed:"精査済み",
+  consumedSnapshot:"消化した有給の内訳",mdoc:"月次書類の回答",isActive:"有効",downloadURL:"ファイルの場所",fileName:"ファイル名",leaveDates:"取得日",days:"日数",
+  rejectReason:"却下の理由",leaveType:"種類",dates:"日付",months:"月",source:"登録元",id:"記録の番号",eventId:"記録の番号",staffId:"社員番号",grantNum:"付与回",taken:"賄い",memo:"メモ",originalTime:"元の時刻",targetMonth:"対象月",title:"題名",body:"内容",read:"既読",
+  order:"並び順",aliases:"別名",totalKm:"合計距離",legs:"区間",placeIds:"経由地",base:"基準施設",roundMode:"端数の扱い",note:"備考",recalculatedFrom:"計算し直す前の距離",
+  isStaffUpload:"スタッフの提出",label:"名前",allowedTabs:"見せる画面",usedBefore:"消化（前）",usedAfter:"消化（後）",remainBefore:"残り（前）",remainAfter:"残り（後）",manualAdd:"手入力"};
+// ★ 勤務時間・給与に関わる項目（timestamp・wageType など）を足さない（変更が社長の画面に出なくなる）
+var AUDIT_HIDE=/^(id|eventId|editedByAdmin|editedFields|adjustApprovedAt|approvedAt|approvedBy|canceledAt|canceledBy|requestedAt|uploadedAt|uploadedBy|uploadNotifiedAt|fileSize|fileType|storageRef|createdBy|staffDisplayName|rejectedAt|rejectedBy|reviewedAt|reviewedBy|serverReceivedAt|updatedAt|createdAt|editedAt|adjustedAt|adjustedBy|adjustReason|editHistory|editedFrom|edited|editedBy|yomiLast|yomiFirst|minAt|adminMinAt|systemAdminMinAt|originalClockIn|originalClockOut|correctedClockIn|correctedClockOut|updatedBy|setBy)$/;
+var AUDIT_PUNCH={clockIn:"出勤",clockOut:"退勤",breakStart:"休憩開始",breakEnd:"休憩終了",facilityChange:"施設変更"};
+var AUDIT_STATUS={pending:"申請中",approved:"承認",rejected:"却下",cancelled:"取消",canceled:"取消"};
+function auditVal(v,key){
+  if(v===null||v===undefined||v==="")return "なし";
+  if(v===true)return "はい";
+  if(v===false)return "いいえ";
+  if(key==="type"&&AUDIT_PUNCH[v])return AUDIT_PUNCH[v];
+  if(key==="status"&&AUDIT_STATUS[v])return AUDIT_STATUS[v];
+  if(key==="wageType")return v==="support_zero"?"応援":v==="normal"?"通常":String(v);
+  if(key==="timestamp"&&!isNaN(Date.parse(v)))return auditWhen(Date.parse(v));
+  if(typeof v==="object"){
+    var out=[];
+    Object.keys(v).forEach(function(k){
+      if((AUDIT_HIDE.test(k)&&(typeof v[k]!=="object"||/^(editHistory|editedFields)$/.test(k)))||v[k]===null)return;
+      var t=auditVal(v[k],k);
+      out.push(/^\d+$/.test(k)?t:((AUDIT_FIELD[k]||k)+"："+t));
+    });
+    return out.join("、")||"（内容あり）";
+  }
+  return String(v);
+}
+// ★ 隠すのは「1件の中の項目」だけ。有給1件などのデータの番号（キー）が updatedAt や id という名前でも、中身を隠さない。
+//   いったん付いた番号（id）が別の値に変わったときも見せる
+function auditHidden(p,c){
+  var n={master:3,tc5_staff_notifications:3,tc5_meal_confirmations:3,tc5_monthly_days_import:3,devmon:3}[p[0]]||(p[0]==="mileage"?(p[1]==="requests"?5:p[1]==="settings"?2:3):p[0]==="authz"?1:2);
+  var leaf=String(p[p.length-1]);
+  if(/^(id|eventId)$/.test(leaf)&&c.b!==null)return false;
+  return p.slice(n).some(function(k){return AUDIT_HIDE.test(k);});
+}
+// 計算に使う時刻（timestamp）が、画面に出る日付・時刻と同じか。違えば必ず見せる
+function auditTsSame(ts,d,h){
+  var ms=Date.parse(ts);if(isNaN(ms)||!d||!h)return false;
+  var m=/^(\d{1,2}):(\d{2})/.exec(h);
+  return !!m&&new Date(ms+9*3600000).toISOString().slice(0,16)===d+"T"+pad(+m[1])+":"+m[2];
+}
+// 1件の変更を表示用の行にする。行は {l,b,a}（項目・前・後）か {t}（文）
+function auditChanges(it){
+  if(it.rows)return it.rows;
+  var ch=[];try{ch=JSON.parse(it.ch||"[]");}catch(e){ch=[];}
+  var rows=[],rest=[],first=[],many=(it.st||[]).length>1||(it.dt||[]).length>1;
+  ch.forEach(function(c){
+    var p=c.p||[],leaf=String(p[p.length-1]||""),x=c.x||null;
+    if(p[0]==="tc5_records"&&x){
+      // 打刻は「出勤 08:58 → 09:10」「退勤 18:02 を削除」の形で、種類が分かるように出す
+      var nm=(many?String(x.d||"").replace(/-/g,"/")+" "+(x.s||"")+" ":"")+(AUDIT_PUNCH[x.t]||x.t||"打刻");
+      if(p.length===2){
+        var v=c.a||c.b||{};
+        first.push({t:nm+" "+(x.h||"")+(c.a===null?" を削除":" を追加")});
+        if(c.a&&!auditTsSame(v.timestamp,x.d,x.h))first.push({l:nm+" "+AUDIT_FIELD.timestamp,b:"なし",a:auditVal(v.timestamp,"timestamp")});
+        var o=c.b&&c.a?null:Object.assign({},v);
+        if(o){["type","staff","date","time","timestamp","deleted","adjustReasonLabel","adjustComment"].forEach(function(k){delete o[k];});
+          if(Object.keys(o).some(function(k){return !AUDIT_HIDE.test(k);}))rows.push({t:nm+" "+auditVal(o)});}
+        return;
+      }
+      if(p.length===3&&leaf==="deleted"){first.push({t:nm+" "+(x.h||"")+(c.a===true?" を削除":" の削除を取消")});return;}
+      if(p.length===3&&leaf==="timestamp"&&auditTsSame(c.a,x.d,x.h)){rest.push({l:nm+" "+AUDIT_FIELD.timestamp,b:auditVal(c.b,leaf),a:auditVal(c.a,leaf)});return;}
+      var isT=p.length===3&&leaf==="time",main=p.length===3&&/^(time|timestamp|type|date|staff)$/.test(leaf);
+      // 修正理由・コメントは下の「理由」に出る
+      var hide=auditHidden(p,c)||(it.rs&&/^adjust(ReasonLabel|Comment)$/.test(leaf));
+      var row={l:nm+(isT?"":" "+(AUDIT_FIELD[leaf]||AUDIT_FIELD[p[2]]||leaf)),b:auditVal(c.b,leaf),a:auditVal(c.a,leaf)};
+      if(isT)first.unshift(row);else (main?first:hide?rest:rows).push(row);
+      return;
+    }
+    if(p[0]==="tc5_staff"&&x){
+      var who=many&&x.s?x.s+" ":"";
+      if(p.length===2)rows.push({t:(x.s||"")+(c.a===null?" を削除":" を追加")+"（"+auditVal(c.a||c.b)+"）"});
+      else (auditHidden(p,c)?rest:rows).push({l:who+(AUDIT_FIELD[leaf]||AUDIT_FIELD[p[2]]||leaf),b:auditVal(c.b,leaf),a:auditVal(c.a,leaf)});
+      return;
+    }
+    var label=AUDIT_NODE[p[0]]||p[0]||"";
+    if(p[0]==="authz")label=p[1]==="pins"?"スタッフPIN":(p[1]==="admins"?"管理者":(p[1]==="adminTokens"?"管理者URL":(p[1]==="systemAdminPin"?"システム管理者PIN":"管理者PIN")));
+    if(p[0]==="tc5_approvals"&&p[1])label="承認 "+String(p[1]).slice(0,10).replace(/-/g,"/")+String(p[1]).slice(10).replace("__"," ");
+    else{
+      // どの1件か・いつの分か（有給の取得日、月次精査の月、賄いの日など）
+      var isDay=/^\d{4}-\d{2}(-\d{2})?$/;
+      if(x){
+        if(many&&x.s)label+=" "+x.s;
+        if(x.k)label+=" "+String(x.k).replace(/(\d{4})-(\d{2})-(\d{2})/g,"$1/$2/$3");
+        if(x.t)label+=" "+(AUDIT_PUNCH[x.t]||x.t);
+      }else p.slice(1).forEach(function(k){if(isDay.test(k))label+=" "+k.replace(/-/g,"/");});
+      if(p.length>1&&AUDIT_FIELD[leaf])label+=" "+AUDIT_FIELD[leaf];
+      else if(p.length>2&&!x&&!/^\d+$/.test(leaf)&&!isDay.test(leaf)&&p[0]!=="authz")label+=" "+leaf;
+      else if(x&&p.length>2&&!/^\d+$/.test(leaf)&&!(p[0]==="master"&&p.length===3)&&!(p[0]==="mileage"&&p.length===(p[1]==="requests"?5:3)))label+=" "+leaf;
+    }
+    var val=p[0]==="tc5_approvals"&&p.length===2?function(v){return v?"承認済み":"未承認";}:function(v){return auditVal(v,leaf);};
+    (auditHidden(p,c)?rest:rows).push({l:label,b:val(c.b),a:val(c.a)});
+  });
+  rows=first.concat(rows);
+  return it.rows=rows.length?rows:rest;
+}
+function auditWhen(ms){
+  var d=new Date((+ms||0)+9*3600000); // 日本時間
+  return d.getUTCFullYear()+"/"+(d.getUTCMonth()+1)+"/"+d.getUTCDate()+" "+pad(d.getUTCHours())+":"+pad(d.getUTCMinutes());
+}
+function auditItemHtml(it){
+  var arr=function(v){return Array.isArray(v)?v:[];};
+  var few=function(v,n){return v.slice(0,n).map(esc).join("、")+(v.length>n?" ほか"+(v.length-n)+"件":"");};
+  var open=auditSt.open[it.key]===true;
+  var rows=auditChanges(it),max=open||rows.length<=4?rows.length:3; // 残り1件だけなら、押さなくても出す
+  var who=[];
+  if(arr(it.st).length)who.push(few(arr(it.st),3));
+  if(it.tg)who.push(esc(it.tg));
+  if(arr(it.fc).length)who.push(few(arr(it.fc),3));
+  if(arr(it.dt).length)who.push(few(arr(it.dt).map(function(d){return String(d).replace(/-/g,"/");}),3)+" の勤怠");
+  return '<div class="aud-item">'
+    +'<div class="aud-head"><span>'+auditWhen(it.at)+'</span><b>'+esc(it.an||"")+'</b></div>'
+    +'<div class="aud-op">'+arr(it.ops).map(function(o){return esc(auditOpLabel(o));}).join("・")
+      +(it.res==="conflict"?'（保存されませんでした）':it.res==="pending"?'（保存結果は未確認）':'')+'</div>'
+    +(who.length?'<div>'+who.join(" ／ ")+'</div>':'')
+    +rows.slice(0,max).map(function(r){return r.t?'<div class="aud-ch">'+esc(r.t)+'</div>':'<div class="aud-ch"><span>'+esc(r.l)+'</span> '+esc(r.b)+' → <b>'+esc(r.a)+'</b></div>';}).join("")
+    +(it.rs?'<div>理由：'+esc(it.rs)+'</div>':'')
+    +(rows.length>4||it.cut?'<button class="aud-more" onclick="auditToggle(\''+esc(it.key)+'\')">'+(open?(it.busy?'読込中…':'閉じる'):it.cut?'残りの変更を見る':'残り'+(rows.length-3)+'件を見る')+'</button>':'')
+    +'</div>';
+}
+// いま表示している条件（絞り込みを閉じていても分かるように）
+function auditCond(q,who){
+  var o=[q.from.replace(/-/g,"/")+"〜"+q.to.replace(/-/g,"/")];
+  if(q.aid)o.push((who.filter(function(w){return w[0]===q.aid;})[0]||["",q.aid])[1]);
+  if(q.op)o.push(auditOpLabel(q.op));
+  if(q.fac)o.push(q.fac);
+  if(q.staff)o.push("「"+q.staff+"」");
+  return o.join("・");
+}
+function auditToggle(k){auditSt.open[k]=!auditSt.open[k];if(auditSt.open[k])auditLoadRest(k);render();}
+function auditTabHtml(){
+  var f=auditSt.f;
+  if(!f.from){f.to=getTodayJSTStr();var d=new Date(f.to+"T00:00:00Z");d.setUTCDate(d.getUTCDate()-30);f.from=d.toISOString().slice(0,10);}
+  if(auditSt.admins===null&&!auditSt.adminsLoading&&!auditSt.adminsErr)setTimeout(auditLoadAdmins,0);
+  if(auditSt.items===null&&!auditSt.loading&&!auditSt.err)setTimeout(function(){if(auditSt.items===null&&!auditSt.loading&&!auditSt.err)auditLoad(false);},0);
+  var opt=function(v,l,cur){return '<option value="'+esc(v)+'"'+(v===cur?' selected':'')+'>'+esc(l)+'</option>';};
+  var who=[["owner",auditSt.ownerLabel]].concat((auditSt.admins||[]).map(function(a){return [a.id,a.name+(a.active?"":"（無効）")];}),[["shared","共有（管理者URLなど）"],["sys","システム管理者"],["unknown","（不明）"]]);
+  var items=auditSt.items||[];
+  return '<div class="admin-card"><div class="admin-title">操作履歴</div>'
+    +'<div class="aud-cond">'+esc(auditCond(auditSt.q||f,who))+'</div>'
+    +(!auditSt.filter?'<button class="aud-btn aud-sub" style="margin-top:0;" onclick="auditSt.filter=true;render()">絞り込む</button></div>':
+    '<div class="aud-form">'
+    +'<label>開始日<input type="date" id="aud-from" value="'+esc(f.from)+'" onfocus="monthlyDaysEditing=true" onblur="monthlyDaysEditing=false" onchange="auditSt.f.from=this.value"></label>'
+    +'<label>終了日<input type="date" id="aud-to" value="'+esc(f.to)+'" onfocus="monthlyDaysEditing=true" onblur="monthlyDaysEditing=false" onchange="auditSt.f.to=this.value"></label>'
+    +'<label>管理者<select id="aud-aid" onchange="auditSt.f.aid=this.value">'+opt("","すべて",f.aid)+who.map(function(w){return opt(w[0],w[1],f.aid);}).join("")+'</select></label>'
+    +'<label>操作内容<select id="aud-op" onchange="auditSt.f.op=this.value">'+opt("","すべて",f.op)+AUDIT_OPS.map(function(o){return opt(o[0],o[1],f.op);}).join("")+'</select></label>'
+    +'<label>施設<select id="aud-fac" onchange="auditSt.f.fac=this.value">'+opt("","すべて",f.fac)+masterLocs.map(function(n){return opt(n,n,f.fac);}).join("")+'</select></label>'
+    +'<label>従業員<input type="text" id="aud-staff" maxlength="60" placeholder="氏名の一部" value="'+esc(f.staff)+'" oninput="auditSt.f.staff=this.value" onfocus="monthlyDaysEditing=true" onblur="monthlyDaysEditing=false"></label>'
+    +'</div><button class="aud-btn" onclick="auditSearch()"'+(auditSt.loading?' disabled':'')+'>表示する</button></div>')
+    +'<div class="admin-card">'
+    +items.map(auditItemHtml).join("")
+    +(auditSt.loading?'<div class="empty" id="aud-prog">'+auditProg()+'</div>'+'<button class="aud-btn aud-sub" id="aud-stop" style="'+(auditSt.cursor&&!auditSt.stop&&!items.length?'':'display:none;')+'" onclick="auditSt.stop=true;this.disabled=true">探すのをやめる</button>'
+      :auditSt.err?'<div style="color:#dc2626;font-size:1rem;margin-bottom:8px;">'+esc(auditSt.err)+'</div><button class="aud-btn" onclick="auditLoad('+(items.length?'true':'false')+')">もう一度読み込む</button>'
+      :auditSt.cursor?'<button class="aud-btn aud-sub" onclick="auditLoad(true)">続きを見る</button>'
+      :!items.length?'<div class="empty">この条件の操作はありません</div>':'')
+    +'</div>';
+}
+function adminsTabHtml(){
+  if(auditSt.admins===null&&!auditSt.adminsLoading&&!auditSt.adminsErr)setTimeout(auditLoadAdmins,0);
+  var rows=(auditSt.admins||[]).map(function(a){
+    var q='\''+esc(a.id)+'\'';
+    return '<div class="aud-item"><div class="aud-head"><b>'+esc(a.name)+'</b><span style="font-weight:700;color:'+(a.active?'#047857':'#dc2626')+';">'+(a.active?'有効':'無効')+'</span></div>'
+      +'<div class="aud-acts"><button onclick="adminRename('+q+')">名前を変更</button>'
+      +(a.active?'<button onclick="adminReissue('+q+')">PINを再発行</button>':'')
+      +'<button onclick="adminSetActive('+q+','+(!a.active)+')" style="color:'+(a.active?'#dc2626':'#047857')+';">'+(a.active?'無効にする':'有効に戻す')+'</button></div></div>';
+  }).join("");
+  return '<div class="admin-card"><div class="admin-title">管理者の登録</div>'
+    +(auditSt.admins===null
+      ?(auditSt.adminsErr?'<div style="color:#dc2626;font-size:1rem;margin-bottom:8px;">'+esc(auditSt.adminsErr)+'</div><button class="aud-btn" onclick="auditLoadAdmins();render()">もう一度読み込む</button>':'<div class="empty">読込中…</div>')
+      :(rows||'<div class="empty">追加した管理者はいません</div>')+'<button class="aud-btn" style="margin-top:12px;" onclick="adminAdd()">管理者を追加</button>')
+    +'</div>';
+}
+function adminFind(id){return (auditSt.admins||[]).filter(function(a){return a.id===id;})[0]||null;}
+// 名前の入力（追加・変更）。done(エラー文) を呼ぶと画面に出して入力へ戻る。空なら閉じる
+function adminNameModal(title,value,okLabel,onSubmit){
+  var ov=document.createElement("div");
+  ov.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10050;display:flex;align-items:center;justify-content:center;padding:20px;";
+  var card=document.createElement("div");
+  card.style.cssText="background:#fff;border:1px solid #adb5bd;border-radius:2px;padding:24px;max-width:360px;width:100%;box-sizing:border-box;";
+  card.innerHTML='<label style="display:block;font-size:1.05rem;font-weight:700;color:#0f172a;margin-bottom:10px;">'+esc(title)
+    +'<input id="adm-name" type="text" maxlength="40" autocomplete="off" style="display:block;width:100%;box-sizing:border-box;margin-top:10px;padding:12px;font-size:1.05rem;border:1px solid #adb5bd;border-radius:2px;font-family:inherit;"></label>'
+    +'<div id="adm-err" role="alert" style="color:#dc2626;font-size:.95rem;min-height:1.4em;margin-bottom:8px;"></div>'
+    +'<div style="display:flex;gap:10px;"><button id="adm-cancel" style="flex:1;background:#dde1e7;color:#475569;border:1px solid #adb5bd;border-radius:2px;padding:12px;font-size:1rem;font-weight:700;font-family:inherit;">キャンセル</button>'
+    +'<button id="adm-ok" style="flex:1;background:var(--brand);color:#fff;border:none;border-radius:2px;padding:12px;font-size:1rem;font-weight:700;font-family:inherit;">'+esc(okLabel)+'</button></div>';
+  ov.appendChild(card);document.body.appendChild(ov);
+  var inp=card.querySelector("#adm-name"),ok=card.querySelector("#adm-ok"),busy=false;
+  inp.value=value||"";inp.focus();
+  function close(){if(ov.parentNode)ov.parentNode.removeChild(ov);}
+  function submit(){
+    var v=inp.value.trim();
+    if(busy)return;
+    if(!v){card.querySelector("#adm-err").textContent="名前を入力してください";return;}
+    busy=true;ok.disabled=true;ok.textContent="保存中…";
+    onSubmit(v,function(err){
+      busy=false;ok.disabled=false;ok.textContent=okLabel;
+      if(err)card.querySelector("#adm-err").textContent=err;else close();
+    });
+  }
+  ok.onclick=submit;inp.onkeydown=function(e){if(e.key==="Enter"&&!e.isComposing)submit();};
+  card.querySelector("#adm-cancel").onclick=function(){if(!busy)close();};
+}
+function adminPinDialog(name,pin){
+  showModal({title:name+"さんのPIN",keep:true,big:pin.slice(0,4)+" "+pin.slice(4),message:"このPINは今だけ表示されます。本人に伝えてください。",okLabel:"閉じる",alertOnly:true});
+}
+function adminAdd(){
+  adminNameModal("追加する管理者の名前","","追加する",function(v,done){
+    auditApi("add",{name:v}).then(function(r){
+      if(!r.ok){done(r.status===0?"追加できたか確認できませんでした。一覧を確認してください":auditErrText(r));if(r.status===0)auditLoadAdmins();return;}
+      done("");auditLoadAdmins();adminPinDialog(v,r.data.pin);
+    });
+  });
+}
+function adminRename(id){
+  var a=adminFind(id);if(!a)return;
+  adminNameModal("管理者の名前",a.name,"変更する",function(v,done){
+    auditApi("rename",{id:id,name:v}).then(function(r){done(r.ok?"":auditErrText(r));auditLoadAdmins();});
+  });
+}
+function adminAct(action,params,after){
+  if(auditSt.busy)return;
+  auditSt.busy=true;
+  auditApi(action,params).then(function(r){
+    auditSt.busy=false;auditLoadAdmins();
+    if(!r.ok){showAlert(auditErrText(r));return;}
+    if(after)after(r.data);
+  });
+}
+function adminReissue(id){
+  var a=adminFind(id);if(!a)return;
+  showModal({title:"PINを再発行しますか？",message:a.name+"さんの今のPINは使えなくなります。",okLabel:"再発行する",
+    onOK:function(){adminAct("reissue",{id:id},function(d){adminPinDialog(a.name,d.pin);});}});
+}
+function adminSetActive(id,on){
+  var a=adminFind(id);if(!a)return;
+  showModal({title:on?"有効に戻しますか？":"無効にしますか？",message:a.name+"さんは"+(on?"前と同じPINで管理画面に入れるようになります。":"管理画面に入れなくなります。開いている画面でも操作できなくなります。"),
+    okLabel:on?"有効に戻す":"無効にする",onOK:function(){adminAct("setActive",{id:id,active:on});}});
 }
 
 // ===== 利用会社の管理（システム管理者＝株式会社 穂乃味だけ）=====
@@ -12486,6 +13008,7 @@ function _sysPinErrMsg(r,initial){
   if(c==="same_as_admin_pin")return "穂乃味の管理者PINと同じ値は使えません。別の値にしてください";
   if(c==="same_as_system_pin")return "システム管理者PINと同じ値は使えません。別の値にしてください";
   if(c==="same_as_company_pin")return "各社の管理者PINと同じ値は使えません。別の値にしてください";
+  if(c==="same_as_member_pin")return "このPINは使えません。別の値にしてください";
   if(c==="same_as_current")return "いまのPINと同じ値です。別の値にしてください";
   if(c==="already_set")return "すでに設定されています";
   if(c==="rate_limited")return "試行回数が多すぎます。しばらく待ってから再度お試しください";
@@ -12682,7 +13205,7 @@ async function sOk(){
   if(isLegacyPin(sp.hash)){
     // 旧形式（4桁平文）: 照合後に {hash,plain} 形式へ自動移行
     match=(sp.hash===inputStr);
-    if(match){var h=await hashPin(inputStr);staffPins[staffName]={hash:h,plain:inputStr};saveData("tc5_pins",staffPins);}
+    if(match){var h=await hashPin(inputStr);staffPins[staffName]={hash:h,plain:inputStr};savePins([staffName]);}
   } else {
     match=((await hashPin(inputStr))===sp.hash);
   }
@@ -12718,7 +13241,7 @@ async function sNewOk(){
     if(staffPinInput===staffPinConfirm){
       var h=await hashPin(staffPinInput);
       staffPins[staffName]={hash:h,plain:staffPinInput};
-      saveData("tc5_pins",staffPins);
+      savePins([staffName]);
       staffPinError=false;screen="punch";render();
       // ★ 画面遷移後のバックグラウンド処理。/authz への反映を待ってから昇格する
       //   （待たないと staff 認証がレコード未作成を読んで必ず失敗する）。
@@ -12846,12 +13369,15 @@ async function mstFetch(node){
 }
 function mstKeyOf(cur,obj){var i=cur.list.indexOf(obj);return i<0?null:cur.keys[i];}
 // 1件の書き込み。HTTP ステータスを返す（通信失敗は 0）
-async function mstWrite(node,key,method,obj,ifAbsent){
+// was … 画面で見ていた行の氏名・施設名。管理者の保存では、サーバが書く直前にも同じ行かを確かめる（違えば 412）
+async function mstWrite(node,key,method,obj,ifAbsent,was){
   var h={"Content-Type":"application/json"};
   if(ifAbsent)h["if-match"]="null_etag";
   var o={method:method,headers:h};
   if(method!=="DELETE")o.body=JSON.stringify(obj);
+  if(was){o.tcExpect={};o.tcExpect[node+"/"+key]=was;}
   var r=await authFetch(FB_URL+"/"+node+"/"+encodeURIComponent(key)+".json",o).catch(function(){return null;});
+  if(r&&r.status===412&&was)return MST_CHANGED;
   return r?r.status:0;
 }
 function mstOk(st){return st>=200&&st<300;}
@@ -12889,7 +13415,9 @@ async function mstRemove(node,cur,obj){
   var patch={};
   if(i===last)patch[key]=null;
   else{patch[key]=cur.list[last];patch[lastKey]=null;}
-  var r=await authFetch(FB_URL+"/"+node+".json",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(patch)}).catch(function(){return null;});
+  var was={};was[node+"/"+key]=obj.name;was[node+"/"+lastKey]=cur.list[last].name;
+  var r=await authFetch(FB_URL+"/"+node+".json",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(patch),tcExpect:was}).catch(function(){return null;});
+  if(r&&r.status===412)return MST_CHANGED;
   if(r&&r.ok){
     // 手元の cur も同じ形へ（続けて削除する場合に使う）
     if(i!==last){cur.list[i]=cur.list[last];}
@@ -13877,19 +14405,22 @@ function bulkDownloadDocuments(){
     });
   });
 }
+// 資料をまとめて無効にする。1回の更新で書く（全部成功か全部失敗。操作履歴も1件にまとまる）
+function docsDeactivate(ids){
+  var body={};
+  ids.forEach(function(id){body[id+"/isActive"]=false;body[id+"/downloadURL"]="";});
+  return authFetch(DB_DOCS+'.json',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(function(r){if(!r.ok)throw new Error("HTTP "+r.status);});
+}
 function bulkDeleteDocuments(){
   if(demoWriteBlocked())return;
   if(!docList.length)return;
   showConfirm('全'+docList.length+'件の資料を削除します。この操作は取り消せません。\nよろしいですか？',function(){
-    Promise.all(docList.map(function(d){
-      return Promise.all([
-        authFetch(DB_DOCS+'/'+d.id+'/isActive.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(false)}),
-        authFetch(DB_DOCS+'/'+d.id+'/downloadURL.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify("")})
-      ]);
-    })).then(function(){
-      showAlert('全'+docList.length+'件を削除しました',function(){setTab('documents');});
+    var ids=docList.map(function(d){return d.id;});
+    docsDeactivate(ids).then(function(){
+      showAlert('全'+ids.length+'件を削除しました',function(){setTab('documents');});
     }).catch(function(){
-      showAlert('削除に失敗した項目があります');
+      showAlert('削除に失敗しました');
       setTab('documents');
     });
   });
@@ -13975,7 +14506,7 @@ function uploadDocument(){
         authFetch(DB_DOCS+'/'+docId+'.json',{
           method:'PUT',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(metadata)
-        }).then(function(){
+        }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);return res;}).then(function(){
           selectedDocFile=null;
           showAlert('アップロードしました',function(){setTab('documents');});
         }).catch(function(){
@@ -14050,7 +14581,7 @@ function uploadStaffDocument(){
         authFetch(DB_DOCS+'/'+docId+'.json',{
           method:'PUT',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(metadata)
-        }).then(function(){
+        }).then(function(res){if(!res.ok)throw new Error("HTTP "+res.status);return res;}).then(function(){
           console.log('[UPLOAD] metadata saved. calling sendUploadNotify...');
           staffUploadFile=null;
           staffUploadMsg='送信しました';
@@ -14140,10 +14671,7 @@ function loadDocumentList(callback){
 function deleteDocument(docId){
   if(demoWriteBlocked())return;
   showConfirm('この資料を削除しますか？',function(){
-    Promise.all([
-      authFetch(DB_DOCS+'/'+docId+'/isActive.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(false)}),
-      authFetch(DB_DOCS+'/'+docId+'/downloadURL.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify("")})
-    ]).then(function(){
+    docsDeactivate([docId]).then(function(){
       showAlert('削除しました',function(){setTab('documents');});
     }).catch(function(){
       showAlert('削除に失敗しました');
@@ -14188,16 +14716,11 @@ function bulkDeleteStaffDocs(ids){
   if(demoWriteBlocked())return;
   if(!ids.length)return;
   showConfirm('選択した'+ids.length+'件の書類を削除します。この操作は取り消せません。\nよろしいですか？',function(){
-    Promise.all(ids.map(function(id){
-      return Promise.all([
-        authFetch(DB_DOCS+'/'+id+'/isActive.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(false)}),
-        authFetch(DB_DOCS+'/'+id+'/downloadURL.json',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify('')})
-      ]);
-    })).then(function(){
+    docsDeactivate(ids).then(function(){
       selectedStaffDocIds.clear();
       showAlert(ids.length+'件を削除しました',function(){setTab('documents');});
     }).catch(function(){
-      showAlert('削除に失敗した項目があります');
+      showAlert('削除に失敗しました');
       setTab('documents');
     });
   });
@@ -17353,6 +17876,18 @@ function markStaffNotifRead(sid){
 }
 
 // \u6709\u7D66\u6B8B\u65E5\u6570\u884C\u3092 Firebase \u306B PATCH\uFF08\u90E8\u5206\u66F4\u65B0\uFF09
+// 有給残日数の複数行を1回の更新で書く（{行ID:{項目:値}}）。解決値は保存成否
+function patchPaidLeaveBalances(rows){
+  if(viewerMode){console.warn("[viewerMode] paid leave balance write blocked");return Promise.resolve(false);}
+  if(demoWriteBlocked())return Promise.resolve(false);
+  var body={};
+  Object.keys(rows).forEach(function(id){Object.keys(rows[id]).forEach(function(k){body[id+"/"+k]=rows[id][k];});});
+  if(!Object.keys(body).length)return Promise.resolve(true);
+  if(Object.keys(rows).some(function(id){return !id||/[.#$\[\]\/]/.test(id);}))return Promise.resolve(false); // 別の場所へ書かない
+  return authFetch(FB_URL+"/tc5_paid_leave_balances.json",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(function(res){if(!res.ok)console.error("[PaidLeave] balances patch error",res.status);return res.ok;})
+    .catch(function(e){console.error("[PaidLeave] balances patch network error",e);return false;});
+}
 function patchPaidLeaveBalance(id,partial){
   // 閲覧専用（労務士）は書き込み不可。viewer画面に描画しないことだけを認可にしない（フェイルクローズ）
   if(viewerMode){console.warn("[viewerMode] paid leave balance write blocked");return Promise.resolve(false);}
@@ -17416,7 +17951,7 @@ function applyFifoConsumption(staffId,days){
     // \u6B8B\u65E5\u6570\u4E0D\u8DB3\u3067\u3082\u6D88\u5316\u306F\u884C\u3046\uFF08\u7533\u8ACB\u3092\u512A\u5148\uFF09
   }
   // \u30ED\u30FC\u30AB\u30EB\u66F4\u65B0 + Firebase PATCH
-  var promises=[];
+  var rows={};
   consumed.forEach(function(c){
     var idx=paidLeaveBalances.findIndex(function(b){
       var nb=normalizePaidLeaveBalance(b);
@@ -17426,17 +17961,17 @@ function applyFifoConsumption(staffId,days){
       paidLeaveBalances[idx]=normalizePaidLeaveBalance(paidLeaveBalances[idx]);
       paidLeaveBalances[idx].usedDays=c.usedAfter;
       paidLeaveBalances[idx].remainDays=c.remainAfter;
-      promises.push(patchPaidLeaveBalance(c.id,{usedDays:c.usedAfter,remainDays:c.remainAfter}));
+      rows[c.id]={usedDays:c.usedAfter,remainDays:c.remainAfter};
     }
   });
-  return Promise.all(promises).then(function(){return {ok:true,consumed:consumed};});
+  return patchPaidLeaveBalances(rows).then(function(){return {ok:true,consumed:consumed};});
 }
 
 // FIFO\u6D88\u5316\u53D6\u6D88\u30ED\u30B8\u30C3\u30AF: \u5374\u4E0B\u30FB\u5F15\u623B\u3057\u6642\u306B\u6D88\u5316\u3057\u305F\u5206\u3092\u623B\u3059
 // consumedSnapshot: \u627F\u8A8D\u6642\u306B\u4FDD\u5B58\u3057\u305F\u6D88\u5316\u60C5\u5831\uFF08request\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u306EconsumedSnapshot\u30D5\u30A3\u30FC\u30EB\u30C9\uFF09
 function reverseFifoConsumption(consumedSnapshot){
   if(!consumedSnapshot||!consumedSnapshot.length)return Promise.resolve({ok:true});
-  var promises=[];
+  var rows={};
   consumedSnapshot.forEach(function(c){
     var idx=paidLeaveBalances.findIndex(function(b){
       var nb=normalizePaidLeaveBalance(b);
@@ -17450,10 +17985,10 @@ function reverseFifoConsumption(consumedSnapshot){
       var newRemain=Math.round((paidLeaveBalances[idx].remainDays+diff)*10)/10;
       paidLeaveBalances[idx].usedDays=newUsed;
       paidLeaveBalances[idx].remainDays=newRemain;
-      promises.push(patchPaidLeaveBalance(c.id,{usedDays:newUsed,remainDays:newRemain}));
+      rows[c.id]={usedDays:newUsed,remainDays:newRemain};
     }
   });
-  return Promise.all(promises).then(function(rs){return {ok:rs.every(function(x){return x!==false;})};});
+  return patchPaidLeaveBalances(rows).then(function(ok){return {ok:ok};});
 }
 
 // \u6709\u7D66\u7533\u8ACB\u306E\u53D6\u5F97\u65E5\u914D\u5217\u3092\u8FD4\u3059\uFF08\u65E7\u5F62\u5F0F date \u306E\u307F\u306E\u5834\u5408\u306F [date] \u3068\u3057\u3066\u6271\u3046\uFF09

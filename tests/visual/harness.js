@@ -120,9 +120,16 @@ async function installRoutes(page, srcDir, opts) {
       const sx = Math.floor(FIXED_NOW.getTime() / 1000) + 43200;
       const cl = tenant === "honomi" ? {} : { c: tenant, sx: sx };
       const p = url.pathname;
+      if (typeof opts.api === "function") {
+        const r = opts.api(p, body);
+        if (r) return route.fulfill({ status: r.status || 200, contentType: "application/json", body: JSON.stringify(r.body || {}) });
+      }
       if (p === "/api/auth/admin") {
-        lastClaims.value = Object.assign({ r: "a" }, cl);
-        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ customToken: "ct", role: "a" }) });
+        // 管理者PIN＝社長（代表管理者）。管理者URLは個人を特定しない。opts.member で個別の管理者
+        const own = !!body.pin && !opts.member;
+        lastClaims.value = Object.assign({ r: "a" }, own ? { ow: true } : opts.member ? { aid: "m_0000000000000001" } : {}, cl);
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ customToken: "ct", role: "a", owner: own,
+          adminName: own ? (tenant === "honomi" ? "社長" : "代表管理者") : opts.member ? opts.member : "共有（管理者URLなど）" }) });
       }
       if (p === "/api/auth/staff") {
         lastClaims.value = Object.assign({ r: "s" }, cl);

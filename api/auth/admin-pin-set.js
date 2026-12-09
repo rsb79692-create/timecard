@@ -24,6 +24,7 @@ const H = require("../_lib/http");
 const G = require("../_lib/google");
 const S = require("../_lib/secrets");
 const T = require("../_lib/tenant");
+const A = require("../_lib/audit");
 
 const MIN_MS = 150;
 // システム管理者PINの初回設定で、現在の管理者PINを照合するときのレート制限。
@@ -33,6 +34,12 @@ const SOFT_ALL = 40;
 const HARD_IP = 40;
 const HARD_ALL = 600;
 const HARD_IP_UNDER_GLOBAL = 12;
+
+/** いまの会社の個別の管理者（無効の人も含む）が使っているPINか */
+async function usedByMember(pin) {
+  const px = S.adminPinIndex(pin);
+  return (await S.loadAdmins()).some(function (a) { return a.px === px; });
+}
 
 module.exports = T.handler(async function handler(req, res) {
   if (H.guard(req, res)) return;
@@ -79,6 +86,14 @@ module.exports = T.handler(async function handler(req, res) {
       return H.fail(res, 403, "session_revoked");
     }
 
+    const actor = S.adminActor(claims);
+    // ★ 自社の管理者PIN（＝社長のPIN）を変えられるのは社長だけ。ほかの管理者が変えられると、
+    //   社長になりすまして操作履歴を見たり管理者を足したりできる。
+    if (body.scope === undefined && !actor.owner) {
+      await H.withMinDuration(startedAt, MIN_MS);
+      return H.fail(res, 403, "owner_only");
+    }
+
     // ★ PIN変更も rotate イベントとして扱い、これ以前に発行された管理者セッションを失効させる。
     //   これが無いと、旧PINで入った第三者のセッションが生き残り、
     //   変更した直後にPINを奪い返せる（＝漏えい時にPIN変更が対策にならない）。
@@ -108,12 +123,19 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 401, H.INVALID);
       }
-      const ipKey = S.sanitizeKey(H.clientIp(req));
+      // ★ 設定済みなら、PINを照合する前に断る（応答の違いを社長のPINの当て先にさせない）。同時の設定は下の条件付き書き込みで防ぐ
+      if ((await G.dbGet(S.AUTHZ + "/systemAdminPin")) !== null) {
+        await H.withMinDuration(startedAt, MIN_MS);
+        return H.fail(res, 409, "already_set");
+      }
+      const ipKey = S.sanitizeKey(H.clientIp(req)), slot = S.slotNow();
+      const note = function (n) { return S.noteLoginFail(ipKey, n, slot, actor).catch(function (e) { console.error("[audit] login fail note", cid, e && e.message); }); };
       const [nIp, nAll] = await Promise.all([
-        S.bumpAndCount("admin_ip", ipKey),
+        S.bumpAndCount("admin_ip", ipKey, slot),
         S.bumpAndCount("admin_all", "global"),
       ]);
       if (nIp > HARD_IP || (nAll > HARD_ALL && nIp > HARD_IP_UNDER_GLOBAL)) {
+        await note(nIp);
         res.setHeader("Retry-After", "300");
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 429, "rate_limited");
@@ -124,6 +146,7 @@ module.exports = T.handler(async function handler(req, res) {
       const throttleMs = Math.max(S.delayMsFor(nIp, SOFT_IP), S.delayMsFor(nAll, SOFT_ALL));
       if (throttleMs) await new Promise(function (r) { setTimeout(r, throttleMs); });
       if (!cur.ok) {
+        await note(nIp);
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 401, H.INVALID);
       }
@@ -133,6 +156,11 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 400, "same_as_admin_pin");
       }
+      if (await usedByMember(pin)) {
+        await H.withMinDuration(startedAt, MIN_MS);
+        return H.fail(res, 400, "same_as_member_pin");
+      }
+      A.enter(Object.assign(actor, { target: "システム管理者PIN" }));
       const rec = S.makePinRecord(pin);
       // 誰が初回設定したかを残す（値は含めない）。照合は dk / salt だけを見るので影響しない。
       rec.setBy = { sub: String(claims.sub || "").slice(0, 64), at: typeof claims.at === "number" ? claims.at : 0, via: "initial" };
@@ -141,7 +169,7 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 409, "already_set");
       }
-      await S.resetCount("admin_ip", ipKey).catch(function () {});
+      await S.undoCount("admin_ip", ipKey, slot).catch(function () {});
       console.log("[auth/admin-pin-set] system admin pin initialized by=" + String(claims.sub || "").slice(0, 64)
         + " at=" + (typeof claims.at === "number" ? claims.at : 0) + " cid=" + cid);
       await H.withMinDuration(startedAt, MIN_MS);
@@ -177,14 +205,20 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 400, "same_as_admin_pin");
       }
+      A.enter(Object.assign(actor, { target: "管理者PIN" }));
       const result = await T.run(target.id, async function () {
         if (!(await S.authzReady())) return "not_ready";
+        if (await usedByMember(pin)) return "same";
         await G.dbPatchRoot({
           "authz/adminPin": S.makePinRecord(pin),
           "authz/adminMinAt": Math.floor(Date.now() / 1000),
         });
         return "ok";
       });
+      if (result === "same") {
+        await H.withMinDuration(startedAt, MIN_MS);
+        return H.fail(res, 400, "same_as_member_pin");
+      }
       if (result !== "ok") {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 503, "not_ready");
@@ -205,13 +239,14 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 401, H.INVALID);
       }
-      const ipKey = S.sanitizeKey(H.clientIp(req));
+      const ipKey = S.sanitizeKey(H.clientIp(req)), slot = S.slotNow();
       const verdict = await T.run("honomi", async function () {
+        const note = function (n) { return S.noteLoginFail(ipKey, n, slot, actor).catch(function (e) { console.error("[audit] login fail note", cid, e && e.message); }); };
         const [nIp, nAll] = await Promise.all([
-          S.bumpAndCount("admin_ip", ipKey),
+          S.bumpAndCount("admin_ip", ipKey, slot),
           S.bumpAndCount("admin_all", "global"),
         ]);
-        if (nIp > HARD_IP || (nAll > HARD_ALL && nIp > HARD_IP_UNDER_GLOBAL)) return { limited: true };
+        if (nIp > HARD_IP || (nAll > HARD_ALL && nIp > HARD_IP_UNDER_GLOBAL)) { await note(nIp); return { limited: true }; }
         const [sysRec, hoRec] = await Promise.all([
           G.dbGet(S.AUTHZ + "/systemAdminPin"),
           G.dbGet(S.AUTHZ + "/adminPin"),
@@ -219,7 +254,7 @@ module.exports = T.handler(async function handler(req, res) {
         const cur = S.verifyPinCompat(currentPin, sysRec && typeof sysRec === "object" && sysRec.dk ? sysRec : null);
         const throttleMs = Math.max(S.delayMsFor(nIp, SOFT_IP), S.delayMsFor(nAll, SOFT_ALL));
         if (throttleMs) await new Promise(function (r) { setTimeout(r, throttleMs); });
-        if (!cur.ok) return { ok: false };
+        if (!cur.ok) { await note(nIp); return { ok: false }; }
         // ★ 回数制限のリセットは書き込みの成功後（下）。同値で拒否された試行では回数を消さない
         if (hoRec && typeof hoRec === "object" && S.verifyPinCompat(pin, hoRec).ok) return { ok: true, same: "same_as_admin_pin" };
         return { ok: true };
@@ -246,10 +281,17 @@ module.exports = T.handler(async function handler(req, res) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 400, "same_as_company_pin");
       }
+      // 個別の管理者（どの会社でも）のPINとも同じ値にしない
+      const member = await Promise.all(T.list().map(function (t) { return T.run(t.id, function () { return usedByMember(pin); }); }));
+      if (member.some(Boolean)) {
+        await H.withMinDuration(startedAt, MIN_MS);
+        return H.fail(res, 400, "same_as_member_pin");
+      }
       if (currentPin === pin) {
         await H.withMinDuration(startedAt, MIN_MS);
         return H.fail(res, 400, "same_as_current");
       }
+      A.enter(Object.assign(actor, { target: "システム管理者PIN" }));
       const rec = S.makePinRecord(pin);
       rec.setBy = { sub: String(claims.sub || "").slice(0, 64), at: typeof claims.at === "number" ? claims.at : 0, via: "change" };
       await T.run("honomi", function () {
@@ -258,7 +300,7 @@ module.exports = T.handler(async function handler(req, res) {
           "authz/systemAdminMinAt": Math.floor(Date.now() / 1000),
         });
       });
-      await T.run("honomi", function () { return S.resetCount("admin_ip", ipKey); }).catch(function () {});
+      await T.run("honomi", function () { return S.undoCount("admin_ip", ipKey, slot); }).catch(function () {});
       console.log("[auth/admin-pin-set] system admin pin changed by=" + String(claims.sub || "").slice(0, 64) + " cid=" + cid);
       await H.withMinDuration(startedAt, MIN_MS);
       return res.status(200).json({ ok: true });
@@ -274,6 +316,12 @@ module.exports = T.handler(async function handler(req, res) {
         return H.fail(res, 400, "same_as_system_pin");
       }
     }
+    // ★ 個別の管理者のPINと同じ値にしない（その人が社長として入れてしまう）
+    if (await usedByMember(pin)) {
+      await H.withMinDuration(startedAt, MIN_MS);
+      return H.fail(res, 400, "same_as_member_pin");
+    }
+    A.enter(Object.assign(actor, { target: "管理者PIN" }));
     await G.dbPatchRoot({
       "authz/adminPin": S.makePinRecord(pin),
       "authz/adminMinAt": Math.floor(Date.now() / 1000),
