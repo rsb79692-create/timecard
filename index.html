@@ -7663,7 +7663,7 @@ function _renderInner(){
           +'<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;min-width:480px;">'
           +'<thead><tr><th style="'+_crqThS+'">日付</th><th style="'+_crqThS+'">スタッフ</th>'
           +'<th style="'+_crqThS+'">対象</th><th style="'+_crqThS+'">現在　→　修正後</th>'
-          +'<th style="'+_crqThS+'">理由</th><th style="'+_crqThS+'">コメント</th>'
+          +'<th style="'+_crqThS+'">理由</th>'
           +'<th style="'+_crqThS+'"></th></tr></thead><tbody>'
           +_pendingCrqs.map(function(r){
             var _origDisp=r.originalTime?esc(r.originalTime):'<span style="color:#9ca3af;">未打刻</span>';
@@ -7674,11 +7674,12 @@ function _renderInner(){
               +'<td style="padding:5px 8px;font-size:.83rem;">'+esc(TYPE_LABEL[r.type]||r.type)+(r.type==="facilityChange"&&r.toFacility?'→'+esc(r.toFacility):'')+'</td>'
               +'<td style="padding:5px 8px;font-family:monospace;font-size:.88rem;white-space:nowrap;">'+(_isFcRq?'':_origDisp+'<span style="color:#adb5bd;margin:0 4px;">→</span>')+'<span style="font-weight:700;color:var(--brand);">'+esc(r.requestedTime)+'</span></td>'
               +'<td style="padding:5px 8px;font-size:.82rem;white-space:nowrap;">'+esc(r.adjustReasonLabel)+'</td>'
-              +'<td style="padding:5px 8px;font-size:.78rem;color:#6b7280;max-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+esc(r.adjustComment||"−")+'</td>'
               +'<td style="padding:5px 6px;white-space:nowrap;">'
               +'<button class="btn-crq-approve" data-id="'+esc(r.id)+'" style="background:#16a34a;color:#fff;border:none;font-size:.72rem;font-weight:700;padding:4px 8px;border-radius:2px;cursor:pointer;font-family:inherit;margin-right:4px;">承認</button>'
               +'<button class="btn-crq-reject" data-id="'+esc(r.id)+'" style="background:#dc2626;color:#fff;border:none;font-size:.72rem;font-weight:700;padding:4px 8px;border-radius:2px;cursor:pointer;font-family:inherit;">却下</button>'
-              +'</td></tr>';
+              +'</td></tr>'
+              // コメントは切らずに全文を、申請の下の行に出す（横にずらさなくても読めるように）
+              +(r.adjustComment?'<tr style="border-bottom:1px solid #fef3c7;"><td colspan="6" style="padding:2px 8px 8px;font-size:.88rem;color:#374151;white-space:pre-wrap;word-break:break-word;"><div style="position:sticky;left:8px;max-width:calc(100vw - 72px);">コメント：'+esc(r.adjustComment)+'</div></td></tr>':'');
           }).join("")
           +'</tbody></table></div></div>'
         :'';
@@ -9235,11 +9236,12 @@ function _renderInner(){
             +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#6b7280;">'+esc(origIn||"−")+'　'+esc(origOut||"−")+'</td>'
             +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#0f172a;font-weight:700;">'+esc(corrIn||"−")+'　'+esc(corrOut||"−")+'</td>'
             +'<td style="padding:5px 8px;font-size:.82rem;white-space:nowrap;">'+esc(r.adjustReasonLabel)+'</td>'
-            +'<td style="padding:5px 8px;font-size:.78rem;color:#6b7280;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+esc(r.adjustComment||"−")+'</td>'
             +'<td style="padding:5px 8px;font-size:.75rem;color:#8496a7;white-space:nowrap;">'+esc(adjDt)+'</td>'
-            +'</tr>';
+            +'</tr>'
+            // コメントは切らずに全文を、その修正の下の行に出す
+            +(r.adjustComment?'<tr style="border-bottom:1px solid #e9ecef;"><td colspan="6" style="padding:2px 8px 8px;font-size:.88rem;color:#374151;white-space:pre-wrap;word-break:break-word;"><div style="position:sticky;left:8px;max-width:calc(100vw - 72px);">コメント：'+esc(r.adjustComment)+'</div></td></tr>':'');
         }).join("")
-        :'<tr><td colspan="7" style="padding:16px;text-align:center;color:#8496a7;font-size:.85rem;">'+esc(adjLabel)+'の修正履歴はありません</td></tr>';
+        :'<tr><td colspan="6" style="padding:16px;text-align:center;color:#8496a7;font-size:.85rem;">'+esc(adjLabel)+'の修正履歴はありません</td></tr>';
       var adjThS="padding:6px 8px;font-size:.72rem;font-weight:700;color:#475569;white-space:nowrap;border-bottom:2px solid #adb5bd;background:var(--head-bg);";
       // 月切替バー（スマホでも押しやすいよう高さ44px・セレクトは残り幅いっぱい）。閲覧操作のみのため デモ画面でも操作可。
       var adjNavBtnS="padding:10px 12px;min-height:44px;border:1px solid #adb5bd;border-radius:2px;background:#fff;color:var(--brand);font-size:.9rem;font-weight:700;font-family:inherit;white-space:nowrap;";
@@ -9274,7 +9276,6 @@ function _renderInner(){
         +'<th style="'+adjThS+'text-align:left;">修正前</th>'
         +'<th style="'+adjThS+'text-align:left;">修正後</th>'
         +'<th style="'+adjThS+'text-align:left;">理由</th>'
-        +'<th style="'+adjThS+'text-align:left;">コメント</th>'
         +'<th style="'+adjThS+'text-align:left;">修正日時</th>'
         +'</tr></thead>'
         +'<tbody>'+adjLogRows+'</tbody>'
