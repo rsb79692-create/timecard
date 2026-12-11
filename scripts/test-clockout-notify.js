@@ -245,6 +245,11 @@ function reset() {
   DB["tc5_records/ev-tanimura-01"].date = addDays(today, -(C.MAX_AGE_DAYS - 1));
   r = await call({ idToken: TOK, eventId: "ev-tanimura-01" });
   check((C.MAX_AGE_DAYS - 1) + "日前（オフラインで後から届いた分）は送る", r.body && r.body.sent === true);
+  {
+    const dd = addDays(today, -(C.MAX_AGE_DAYS - 1));
+    const want = "谷村さん 退勤 " + Number(dd.slice(5, 7)) + "/" + Number(dd.slice(8, 10)) + " 18:05（ナナイロ）";
+    check("当日以外の退勤は日付を付ける（" + want + "）", SENT.length === 1 && SENT[0].messages[0].text === want, SENT[0] && SENT[0].messages[0].text);
+  }
   reset();
   DB["tc5_records/ev-tanimura-01"].date = addDays(today, 1);
   r = await call({ idToken: TOK, eventId: "ev-tanimura-01" });

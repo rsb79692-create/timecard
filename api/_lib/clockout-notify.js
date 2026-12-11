@@ -72,15 +72,17 @@ function facilityNames(raw) {
 }
 
 /**
- * 例: 「谷村さん 退勤 18:05（ナナイロ）」
+ * 例: 「谷村さん 退勤 18:05（ナナイロ）」／当日以外は「谷村さん 退勤 12/10 16:22（ミュゲ貝塚）」
  * ★ 施設名は打刻レコードの値だが、施設マスタにある名前と一致するときだけ載せる（任意の文字列を社長の LINE に出させない）。
  *   氏名（姓）は tc5_staff（管理者だけが書ける）の値、時刻は check() で形を確かめた値。
  */
-function message(rec, staff, facilities) {
+function message(rec, staff, facilities, nowMs) {
   const nm = (staff && typeof staff.lastName === "string" && staff.lastName.trim()) ? staff.lastName.trim() : String(rec.staff).trim();
   const known = facilities instanceof Set ? facilities : new Set();
   const fac = [rec.workFacility, rec.facilityName, rec.homeFacility].find(function (x) { return typeof x === "string" && known.has(x); });
-  return nm + "さん 退勤 " + rec.time + (fac ? "（" + fac + "）" : "");
+  // 当日以外の退勤（オフラインで後から届いた分）は日付を付ける（今日の退勤と見誤らないように。2026-12-11 ユーザー指摘）
+  const md = rec.date === todayJst(nowMs) ? "" : (Number(rec.date.slice(5, 7)) + "/" + Number(rec.date.slice(8, 10)) + " ");
+  return nm + "さん 退勤 " + md + rec.time + (fac ? "（" + fac + "）" : "");
 }
 
 /** その日の件数の印の場所（氏名は鍵に入れず、ハッシュにする）。 */
