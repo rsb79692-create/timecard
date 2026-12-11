@@ -107,6 +107,7 @@ function makeTerminal(server, name) {
     document: { getElementById: (id) => el(id) },
     showAlert(m) { env.alerts.push(m); }, closeHrmModal() { env.closed++; }, render() { env.renders++; },
     faceCamTenantDefault() { return env.TENANT.facePhotoDefault === true; },
+    clockOutNotifyOn(s) { return !!s && s.clockOutNotify === true; },
     // 勤務区分の欄（穂乃味だけ）。shiftTypesInput 未設定＝欄が無い会社（null）
     staffShiftTypesFromModal() { return env.shiftTypesInput === undefined ? null : env.shiftTypesInput.slice(); },
     mileageSaveStaffModal() {}, prompt() { return null; }, getTodayJSTStr() { return "2026-09-30"; },

@@ -10,7 +10,7 @@
  *    パスの組み立ても従来と1文字も変えない（dbRequest の legacy 分岐）。
  *  - 新しい会社（mantel 以降）は
  *      業務データ   … /tenants/{cid}/<従来と同じ相対パス>
- *      サーバ専用   … /srv/{cid}/<authz|ratelimit|mileage|devmon>/...
+ *      サーバ専用   … /srv/{cid}/<authz|ratelimit|mileage|devmon|clockoutNotify>/...
  *    に置く。API のハンドラは従来どおり "tc5_staff" や "authz/pins/..." と書くだけでよく、
  *    写像は google.js の dbRequest / dbPatchRoot が1か所で行う。
  *
@@ -71,7 +71,7 @@ const TENANTS = Object.freeze({
 const DEFAULT_TENANT = "honomi";
 
 // サーバ専用ツリー（Rules 未定義＝クライアントから到達不能）。
-const SERVER_TOPS_RE = /^(authz|ratelimit|mileage|devmon)(\/|$)/;
+const SERVER_TOPS_RE = /^(authz|ratelimit|mileage|devmon|clockoutNotify)(\/|$)/;
 
 // 新会社のトークンに付ける業務上のセッション期限（秒）。
 // ★ Firebase の refresh token は無期限に ID トークンを取り直せ、クレームもそのまま引き継ぐ。

@@ -33,7 +33,7 @@
 - 手順は必ず「本番の現行ルールを取得 → 既存キーを保持してマージ → deploy → 取り直して照合」。**両リポジトリの内容を一致させ、片方だけを編集しない。**
   honomi-board 側から deploy する場合も同じで、repo 内のファイルが本番と一致していると前提せず、必ず本番を取り直して照合・マージする（旧記載: `docs/records/2026-09-26-honomi-board-rules-sync-note.md`）。
 - トップレベルの持ち主: `honomi`（timecard）／`rooms` `members` `config` `field` `shares` `shareKeys` `guestOf`（honomi-board）／
-  `tenants` `srv` `tenantReg`（マルチテナント）／`audit` `authz` `ratelimit` `mileage` `devmon` `morningNotify`（ルール未定義＝デフォルト拒否。Admin SDK 専用）。
+  `tenants` `srv` `tenantReg`（マルチテナント）／`audit` `authz` `ratelimit` `mileage` `devmon` `morningNotify` `clockoutNotify`（ルール未定義＝デフォルト拒否。Admin SDK 専用）。
 - `/honomi` は `auth != null` ではない。**起動面**（匿名可: `tc5_staff` `tc5_pins` `tc5_records` `tc_master_depts` `master/locations` の読み、`tc5_records` の書き）と
   **役割つき**（`auth.token.r` と期限 `sx`）に分かれる。役割つきの領域を読む前は `afterElevation()` で昇格を待つ。
 - 匿名認証は打刻の起動経路なので**無効化しない**。`tc5_pins` の平文 PIN が匿名で読める穴は未解消（次に直す箇所）。
@@ -44,6 +44,7 @@
 
 | 機能 | 文書 | 回帰テスト（関係する変更では実行必須・全件 PASS / 0 FAIL） |
 |---|---|---|
+| 退勤の LINE 通知（穂乃味・「退勤を通知する人」） | [`clockout-notify.md`](docs/features/clockout-notify.md) | `node scripts/test-clockout-notify.js` |
 | 主要機能の一覧・朝出勤確認 LINE 通知 | [`main-features-and-morning-check.md`](docs/features/main-features-and-morning-check.md) | `node scripts/test-morning-check.js` |
 | 外部スケジューラ・通知系 | [`schedulers-and-notifications.md`](docs/features/schedulers-and-notifications.md) | — |
 | 移動距離申請 | [`mileage.md`](docs/features/mileage.md) | `node scripts/test-mileage.js` |
@@ -122,6 +123,9 @@
 - 通知の重複抑止記録は `FIREBASE_DATABASE_URL` のオリジン直下 `/morningNotify`（他社は `/srv/<会社ID>/morningNotify`。`/honomi` 配下にしない）。他社は `/tenantReg/<会社ID>/active` が `true` でなければ送らない。マンテールのワークフローへ穂乃味の LINE の Secret を渡さない。未確定の送信を本文と retry key を作り直して送らない。ワークフローへ `concurrency:` を足さない。cron と外部スケジューラのどちらも外さない。
 - 実送信の回は判定対象日の判定時刻（JST）より前ならその日の判定・通知・記録をせずに終える（遅れて日付をまたいだ cron の誤通知。2026-12-03）。判定した回は記録へ `judgedAt` を書き、前日の印が無ければ「判定未実施」を1回だけ通知する（会社ごとの `missedCheckSince` 以降の日だけ。`null` は運用開始前で確かめない）。印を書く処理・前日の確認を外さない。
 
+**退勤の LINE 通知（`clockout-notify.md`）**
+- 送信は `/api/clockout-notify` だけ。画面からは `eventId` だけを受け、RTDB の打刻と `tc5_staff` を読んで判定・文面を決める。同じ退勤は `/clockoutNotify/{eventId}`（ルート直下・Admin SDK 専用）の条件付き書き込みで1回。打刻を待たせず止めない。穂乃味かつ `uiMode==="normal"` だけ。対象者の判定 `clockOutNotifyOn` は画面とサーバで同じにする。
+
 **従業員・施設マスタの保存（`master-save.md`）**
 - `tc5_staff` / `master/locations` を手元の一覧で全体 PUT しない。保存のたびに最新を取り直し、変える1件の添字だけに書く（追加は `if-match: null_etag`、削除は末尾の1件を移す1回の PATCH で配列に空きを作らない）。
 
@@ -136,7 +140,7 @@
 - 状態の既定値を `inside` にしない。判定できていない端末を「監視中」と表示しない。持ち出し検知は送信成功後に確定を書く（取り逃しより重複を選ぶ）。確定には範囲外の観測2回（`MIN_OUTSIDE_HITS`）を要し、範囲外は誤差を全部差し引いても外のときだけ（1回の位置の飛びで通知しない）。
 - 端末 API（`api/device-report.js`）は CORS 応答ヘッダを返さず Cookie を使わない。管理 API（`api/device.js`）と1本にまとめない。レート制限のキーを本文の `deviceId` にしない（IP 単位）。`devicewatch/App.js` を JSX にしない。
 - 定期実行 `action:"sweep"` の鍵照合はレート制限より前に置き、鍵は32文字以上を強制する。判定は `runSweep` だけに置く。保険の経路（端末報告時・管理画面表示時）を外さない。不正な本文は 500 でなく 400 `bad_json` とし、指紋に本文の内容を含めない。
-- Vercel の Serverless Function は 15 本（チームは Pro プランで Hobby の12本の上限は掛からない。2026-11-25 `vercel teams ls`・`vercel project inspect timecard` で確認）。
+- Vercel の Serverless Function は 16 本（2026-12-11 `api/clockout-notify.js` を追加。`api/*.js` と `api/auth/*.js` の数）（チームは Pro プランで Hobby の12本の上限は掛からない。2026-11-25 `vercel teams ls`・`vercel project inspect timecard` で確認）。
 
 **打刻と月次書類の連携（`monthly-docs.md`）**
 - 穂乃味（会社ID `honomi` かつ機能フラグ `monthlyDocs`）専用。画面・API 入口・月次書類 DB の3層で判定し、他社の打刻経路では通信も判定もしない。

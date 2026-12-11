@@ -2136,6 +2136,8 @@ function punchOutboxFlush(reason){
         // 月次書類への転記（穂乃味だけ。MONTHLY-DOCS）。回答（衛生・温度・保存食）を含む送信のときだけ頼む（施設だけの mdoc では空振りさせない）
         var _md=(e.kind==="mdocTemp")?(r.dropped?null:{f:e.fac,temp:e.value}):(e.rec&&e.rec.mdoc);
         if(_md&&(_md.hyg||_md.temp||_md.hozon)&&mdocFacilityOn(_md.f))mdocScheduleSync(mdocSyncDaysFor(e.rec.date));
+        // 退勤の LINE 通知（穂乃味だけ。CLOCKOUT-NOTIFY）。打刻が RTDB に届いた後に頼む。結果は待たず、失敗しても打刻は成功のまま
+        if(!e.kind&&e.rec&&e.rec.type==="clockOut"){try{clockOutNotifyAfterSend(e.rec,e.eventId);}catch(_co){console.warn("[clockoutNotify] skipped",_co&&_co.message);}}
         return punchOutboxAck(e.eventId).then(step);
       }
       e.state="pending";
@@ -2269,6 +2271,49 @@ function punchOutboxInstallTriggers(){
   }catch(e){}
 }
 // ===== PUNCH-OUTBOX-END =====
+
+// ===== CLOCKOUT-NOTIFY-BEGIN =====
+// 退勤の LINE 通知（★株式会社 穂乃味専用。2026-12-11 ユーザー指示）。詳細: docs/features/clockout-notify.md
+// ・退勤の打刻が RTDB へ届いた後（オフラインで後から届いた分も、届いた時点）に /api/clockout-notify へ eventId だけを送る。
+// ・通知するか・文面はサーバが RTDB の打刻とスタッフ設定を読んで決める。同じ退勤はサーバ側の印で1回だけ。
+// ・対象者の判定 clockOutNotifyOn は api/_lib/clockout-notify.js と同じ規則にする（片方だけ直さない）。
+// ・デモ・テスト（uiMode≠normal）からは送らない。結果は待たず、失敗しても打刻は止めない。
+var CLOCKOUT_NOTIFY_API="https://timecard-rho.vercel.app/api/clockout-notify";
+var CLOCKOUT_NOTIFY_DEFAULT_STAFF=["谷村純一"];   // 未設定のときの既定（管理画面で個別に保存した値が優先）
+var CLOCKOUT_NOTIFY_RETRY_MS=[0,30000,120000];   // 通信の失敗時だけ送り直す（同じ退勤はサーバで1回に絞られる）
+function clockOutNotifyFeature(){return TENANT_ID==="honomi"&&uiMode==="normal";}
+function clockOutNotifyOn(s){
+  if(!s||typeof s!=="object")return false;
+  if(s.clockOutNotify===true)return true;
+  if(s.clockOutNotify===false)return false;
+  return typeof s.name==="string"&&CLOCKOUT_NOTIFY_DEFAULT_STAFF.indexOf(s.name)>=0;
+}
+function clockOutNotifyAfterSend(rec,eventId){
+  if(!clockOutNotifyFeature()||!punchOutboxEnabled())return;
+  var s=(staffList||[]).find(function(x){return x&&x.name===rec.staff;});
+  if(!clockOutNotifyOn(s))return;
+  var id=eventId||rec.eventId||rec.id;   // RTDB の保存先ノード名（punch-outbox の eventId）
+  if(!id)return;
+  var attempt=0;
+  function go(){
+    var ms=CLOCKOUT_NOTIFY_RETRY_MS[attempt++];
+    if(ms===undefined)return;
+    setTimeout(function(){
+      Promise.resolve(getAuthToken()).then(function(tok){
+        if(!tok)return false;
+        return fetch(CLOCKOUT_NOTIFY_API,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},
+          body:JSON.stringify(tenantPayload({idToken:tok,eventId:id}))}).then(function(r){
+          // 2xx（送信・送信済み・対象外）と 4xx（送り直しても変わらない）は終わり。5xx・通信失敗だけ送り直す
+          return !!r&&r.status<500;
+        });
+      })["catch"](function(){return false;}).then(function(fin){
+        if(!fin)go();
+      });
+    },ms);
+  }
+  go();
+}
+// ===== CLOCKOUT-NOTIFY-END =====
 
 
 // ===== FACECAM-BEGIN =====
@@ -8165,6 +8210,11 @@ function _renderInner(){
         +'打刻時の顔撮影（初期値は'+(TENANT.facePhotoDefault===true?'撮影する':'撮影しない')+'）</label>'
         +'<div style="font-size:11px;color:#8496a7;margin-left:24px;margin-top:2px;">'
         +'ONにすると出勤・退勤の打刻時にインカメラで1枚撮影します。写真は保存も送信もされず、その場で破棄されます（顔認証・本人判定は行いません）。</div></div>'
+        // 退勤の LINE 通知（穂乃味だけ。CLOCKOUT-NOTIFY）
+        +(TENANT_ID!=="honomi"?'':'<div style="grid-column:1/-1;">'
+        +'<label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;color:#475569;">'
+        +'<input type="checkbox" id="modal-clockout-notify" style="width:16px;height:16px;cursor:pointer;">'
+        +'退勤を通知する人（退勤したら社長のLINEへ知らせる）</label></div>')
         // 移動距離申請の利用可否。★ tc5_staff には保存しない（/honomi は誰でも書けるため）。
         //   サーバ側の /mileage/enabled が正本で、保存時に /api/mileage 経由で更新する。
         +'<div style="grid-column:1/-1;'+(tenantFeature("mileage")?'':'display:none;')+'">'
@@ -10619,6 +10669,9 @@ function _renderInner(){
         var fpEl2=document.getElementById("modal-face-photo");
         //   既定が ON の会社（facePhotoDefault）でチェックを外したときは false を保存して個別に OFF にする。
         if(fpEl2&&fpEl2.checked)s.facePhoto=true; else if(fpEl2&&faceCamTenantDefault())s.facePhoto=false; else delete s.facePhoto;
+        // 退勤の LINE 通知。既定（氏名で決まる）と同じなら持たせず、違うときだけ true / false を保存する
+        var coEl2=document.getElementById("modal-clockout-notify");
+        if(coEl2){if(coEl2.checked===clockOutNotifyOn({name:s.name}))delete s.clockOutNotify; else s.clockOutNotify=!!coEl2.checked;}
         if(stat==="退職")s.retireDate=retireDate; else delete s.retireDate;
       } else {
         if(staffList.find(function(s){return s.name===newN;})){showAlert("同名のスタッフが既に存在します");return;}
@@ -10631,6 +10684,8 @@ function _renderInner(){
         // ★ 新規登録でも顔撮影の既定は OFF。チェックが入っているときだけキーを持たせる。
         var fpEl3=document.getElementById("modal-face-photo");
         if(fpEl3&&fpEl3.checked)newStaff.facePhoto=true; else if(fpEl3&&faceCamTenantDefault())newStaff.facePhoto=false;
+        var coEl3=document.getElementById("modal-clockout-notify");
+        if(coEl3&&coEl3.checked!==clockOutNotifyOn({name:newN}))newStaff.clockOutNotify=!!coEl3.checked;
         if(stat==="退職")newStaff.retireDate=retireDate;
         staffList.push(newStaff);
       }
@@ -11230,6 +11285,8 @@ function openHrmEdit(nm){
   // ★ 既存スタッフ（facePhoto未設定・null・"false" 等）はすべて OFF 表示にする（フェイルセーフ）。
   //   新規登録（s 無し）の初期表示は会社の既定（マンテールは ON・穂乃味は OFF）。
   if(fpEl)fpEl.checked=s?faceCamStaffEnabled(s):faceCamTenantDefault();
+  var coEl=document.getElementById("modal-clockout-notify");
+  if(coEl)coEl.checked=!!s&&clockOutNotifyOn(s);
   mileageFillStaffModal(s); // 移動距離申請の利用可否（サーバの値を反映）
   var pinDiv=document.getElementById("modal-pin-area");
   if(pinDiv){
@@ -12713,7 +12770,7 @@ var AUDIT_NODE={tc5_records:"打刻",tc5_approvals:"承認",tc5_staff:"従業員
 var AUDIT_FIELD={date:"日付",time:"時刻",type:"種類",staff:"氏名",name:"名前",deleted:"削除",workFacility:"勤務施設",facilityName:"打刻施設",
   homeFacility:"所属施設",fromFacility:"移動元",isSupportWork:"応援",adjustReasonLabel:"修正理由",adjustComment:"コメント",location:"施設",dept:"部門",
   employeeId:"社員番号",employmentType:"雇用形態",hireDate:"入社日",retireDate:"退職日",status:"状態",role:"役職",weeklyWorkDays:"週所定労働日数",
-  yomi:"よみ",lastName:"姓",firstName:"名",canSupportWork:"応援あり",mealRequired:"賄い",facePhoto:"顔撮影",shiftTypes:"シフト",
+  yomi:"よみ",lastName:"姓",firstName:"名",canSupportWork:"応援あり",mealRequired:"賄い",facePhoto:"顔撮影",clockOutNotify:"退勤通知",shiftTypes:"シフト",
   remainDays:"残日数",grantedDays:"付与日数",usedDays:"消化日数",grantDate:"付与日",expiresAt:"期限",enabled:"有効",active:"有効",
   startDate:"開始日",endDate:"終了日",requestedTime:"申請時刻",staffName:"氏名",facility:"施設",ratePerKm:"km単価",km:"距離",radiusM:"半径",token:"トークン",timestamp:"勤務時間の計算に使う時刻",wageType:"給与の扱い",reviewed:"精査済み",
   consumedSnapshot:"消化した有給の内訳",mdoc:"月次書類の回答",isActive:"有効",downloadURL:"ファイルの場所",fileName:"ファイル名",leaveDates:"取得日",days:"日数",

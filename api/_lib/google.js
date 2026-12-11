@@ -238,7 +238,7 @@ async function dbRequest(path, method, payload) {
 function dbUrlFor(p) {
   const mapped = T.mapPath(p);
   if (mapped === null) {
-    const base = /^(authz|ratelimit|mileage|devmon)(\/|$)/.test(p) ? dbRootBase() : dbUrlBase();
+    const base = /^(authz|ratelimit|mileage|devmon|clockoutNotify)(\/|$)/.test(p) ? dbRootBase() : dbUrlBase();
     return base + "/" + encPath(p) + ".json";
   }
   return dbRootBase() + "/" + encPath(mapped) + ".json";
@@ -389,7 +389,7 @@ function absOf(rel) {
   if (/^tenantReg\//.test(rel)) return rel;
   const mapped = T.mapPath(rel);
   if (mapped !== null) return mapped;
-  return /^(authz|ratelimit|mileage|devmon)(\/|$)/.test(rel) ? rel : dataPathPrefix() + "/" + rel;
+  return /^(authz|ratelimit|mileage|devmon|clockoutNotify)(\/|$)/.test(rel) ? rel : dataPathPrefix() + "/" + rel;
 }
 function writesOf(p, method, payload) {
   if (method === "PATCH") {
