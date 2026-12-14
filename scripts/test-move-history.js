@@ -119,7 +119,27 @@ console.log("\n[4] 一覧");
   check("組み込みの名前のスタッフでも崩れない", odd.length === 1 && odd[0].home === "本店");
 }
 
-console.log("\n[5] 画面と会社ごとの出し分け");
+console.log("\n[5] 1人ずつ・1日〜月末");
+{
+  const staff = [{ name: "田中", location: "本店" }, { name: "退職者", location: "本店", status: "退職" }, { name: "佐藤", location: "本店" }];
+  const recs = [rec("退職者", "2026-12-01", "06:00", "clockIn", { facilityName: "本店" }), rec("外部", "2026-12-01", "06:00", "clockIn", { facilityName: "本店" })];
+  const opts = ctx.buildMoveStaffOptions(recs, staff);
+  check("在籍者は名簿の順、打刻のある退職者などは後ろ", opts.join(",") === "田中,佐藤,退職者,外部", opts.join(","));
+  const days = ctx.buildStaffMoveDays([
+    rec("田中", "2026-12-03", "06:00", "clockIn", { facilityName: "本店" }),
+    rec("田中", "2026-12-03", "09:00", "facilityChange", { facilityName: "支店A" }),
+    rec("田中", "2026-12-03", "13:00", "clockOut", { facilityName: "支店A" }),
+  ], "田中", "本店");
+  const rows = ctx.buildMonthMoveRows(days, "2026-12");
+  check("12月は31行", rows.length === 31);
+  check("2027年2月は28行", ctx.buildMonthMoveRows([], "2027-02").length === 28);
+  check("出勤のない日は day:null", rows[0].day === null && rows[30].day === null);
+  check("3日に移動が入る", rows[2].date === "2026-12-03" && rows[2].day && rows[2].day.moved);
+  check("曜日（2026-12-01 は火曜）", rows[0].wd === 2);
+  check("月の形が違えば空", ctx.buildMonthMoveRows([], "2026-1").length === 0);
+}
+
+console.log("\n[6] 画面と会社ごとの出し分け");
 {
   check("穂乃味は moveHistory:true", /features:\{[^}]*supportPick:true,moveHistory:true\}/.test(html));
   check("マンテールは moveHistory:false", /features:\{[^}]*supportPick:false,moveHistory:false\}/.test(html));
@@ -127,10 +147,11 @@ console.log("\n[5] 画面と会社ごとの出し分け");
   check("タブのボタンはフラグが真のときだけ", html.includes('(tenantFeature("moveHistory")?\'<button class="tab-btn \'+(adminTab==="moves"'));
   check("描画もフラグが真のときだけ", html.includes('if(adminTab==="moves"&&tenantFeature("moveHistory")){'));
   const b = html.indexOf('if(adminTab==="moves"&&tenantFeature("moveHistory")){');
-  const blk = html.slice(b, b + 1500);
-  check("未取得の月は読み込み中と出し、0件にしない", blk.includes("recordsMonthKnown(selMonth)") && blk.indexOf("読み込み中") > 0 && blk.indexOf("読み込み中") < blk.indexOf("buildMoveOverview"));
+  const blk = html.slice(b, html.indexOf('if(adminTab==="morning"){', b));
+  check("未取得の月は読み込み中と出し、0件にしない", blk.includes("var mvRecs=mvKnown?") && blk.indexOf("読み込み中") > 0 && blk.indexOf("読み込み中") < blk.indexOf("buildMonthMoveRows"));
+  check("1日〜月末の行で描く", blk.includes("buildMonthMoveRows(mvDays,selMonth)"));
   check("過去の日の退勤なしは勤務中と出さない", html.includes('var to=sg.to===null?(d.date===mvToday?"勤務中":"退勤なし")'));
-  check("名前は esc を通す", blk.includes('data-mv-staff="\'+esc(o.staff)+\'"'));
+  check("人の選択肢は esc を通す", blk.includes('<option value="\'+esc(n)+\'"'));
 }
 
 console.log("\n結果: " + pass + " PASS / " + fail + " FAIL");

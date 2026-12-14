@@ -5138,6 +5138,27 @@ function countMoveFacilityDays(days){
   (days||[]).forEach(function(d){d.facs.forEach(function(f){c[f]=(c[f]||0)+1;});});
   return c;
 }
+// 選べるスタッフ（施設移動タブの「人」の選択肢）。在籍者は staffList の順、その月に打刻のある退職者などは後ろに足す。
+function buildMoveStaffOptions(recs,staffArr){
+  var seen=Object.create(null),out=[];
+  var add=function(n){if(n&&!seen[n]){seen[n]=true;out.push(n);}};
+  (staffArr||[]).forEach(function(s){if(s&&s.name&&s.status!=="退職")add(s.name);});
+  (recs||[]).forEach(function(r){if(r&&!r.deleted&&r.staff)add(r.staff);});
+  return out;
+}
+// 1日〜月末まで1日1行（出勤の無い日は day:null）
+function buildMonthMoveRows(days,ym){
+  var m=/^(\d{4})-(\d{2})$/.exec(ym||"");
+  if(!m)return[];
+  var y=+m[1],mo=+m[2],last=new Date(y,mo,0).getDate(),byDate=Object.create(null);
+  (days||[]).forEach(function(d){byDate[d.date]=d;});
+  var rows=[];
+  for(var i=1;i<=last;i++){
+    var ds=ym+"-"+(i<10?"0":"")+i;
+    rows.push({date:ds,wd:new Date(y,mo-1,i).getDay(),day:byDate[ds]||null});
+  }
+  return rows;
+}
 // ===== MOVE-HISTORY-END =====
 // 施設別勤務の明細行を構築（応援集計タブ・応援CSVの共通ロジック）
 // 対象日の判定は従来条件（isSupportWork / 登録施設≠出勤先施設）を維持しつつ、施設変更のある日を追加。
@@ -5332,7 +5353,7 @@ var punchMsg=null,punchTimer=null;
 var pinInput="",pinError=false,pinTimer=null;
 var staffPinInput="",staffPinError=false,staffPinConfirm="",staffPinStep=1;
 var adminTab="records",yomiTab="すべて";
-var moveStaffSel=""; // 施設移動タブで開いているスタッフ（空＝一覧）
+var moveStaffSel=""; // 施設移動タブで選んでいるスタッフ（空なら移動のあった最初の人）
 var monthlyDaysYear=new Date().getFullYear(); // 月別出勤日数タブ: 表示年
 var monthlyShowRetired=false; // 月別出勤日数タブ: 退職者表示ON/OFF
 var monthlyDaysImport={}; // tc5_monthly_days_import キャッシュ（employeeId→{staffId,staffName,months:{"YYYY-MM":日数}}）。打刻が無い過去月の表示に使用
@@ -8728,54 +8749,62 @@ function _renderInner(){
       var monOptsMv=months.map(function(m){return'<option value="'+esc(m)+'"'+(m===selMonth?" selected":"")+'>'+esc(m)+'</option>';}).join("");
       var mvKnown=recordsMonthKnown(selMonth);
       var mvRecs=mvKnown?records.filter(function(r){return monthKey(r.date)===selMonth&&!r.deleted;}):[];
+      var mvNames=buildMoveStaffOptions(mvRecs,staffList);
+      var mvMoved=Object.create(null);
+      buildMoveOverview(mvRecs,staffList).forEach(function(o){mvMoved[o.staff]=o.movedDays;});
+      if(mvKnown&&mvNames.indexOf(moveStaffSel)<0){
+        var mvFirst=mvNames.filter(function(n){return mvMoved[n];})[0];
+        moveStaffSel=mvFirst||mvNames[0]||"";
+      }
+      var mvIdx=mvNames.indexOf(moveStaffSel);
+      var mvStaffOpts=mvNames.map(function(n){
+        return'<option value="'+esc(n)+'"'+(n===moveStaffSel?" selected":"")+'>'+esc(n)+(mvMoved[n]?'（移動 '+mvMoved[n]+'日）':'')+'</option>';
+      }).join("");
+      var mvNavBtn='background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:10px 12px;font-size:.95rem;font-family:inherit;cursor:pointer;white-space:nowrap;';
       var mvBody="";
       if(!mvKnown){
         mvBody='<div class="empty" style="padding:20px 0;">この月の打刻を読み込み中です</div>';
       }else if(!moveStaffSel){
-        var mvList=buildMoveOverview(mvRecs,staffList);
-        mvBody=mvList.length
-          ?mvList.map(function(o){
-            return'<button class="mv-staff" data-mv-staff="'+esc(o.staff)+'" style="display:block;width:100%;text-align:left;background:#fff;border:1px solid #e5e7eb;border-radius:6px;padding:12px 14px;margin-bottom:8px;cursor:pointer;font-family:inherit;color:#0f172a;">'
-              +'<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">'
-              +'<span style="font-weight:700;font-size:1rem;">'+esc(o.staff)+'</span>'
-              +'<span style="font-weight:700;color:#b45309;white-space:nowrap;">移動 '+o.movedDays+'日<span style="color:#6b7280;font-weight:400;"> / 出勤 '+o.workDays+'日</span></span></div>'
-              +'<div style="font-size:.88rem;color:#475569;margin-top:4px;">'+esc(o.home||"登録施設なし")+' → '+o.facs.map(esc).join("・")+'</div>'
-              +'</button>';
-          }).join("")
-          :'<div class="empty" style="padding:20px 0;">この月に施設を移動した人はいません</div>';
+        mvBody='<div class="empty" style="padding:20px 0;">スタッフがいません</div>';
       }else{
         var mvHome=(staffList.find(function(s){return s&&s.name===moveStaffSel;})||{}).location||"";
         var mvDays=buildStaffMoveDays(mvRecs,moveStaffSel,mvHome);
         var mvCnt=countMoveFacilityDays(mvDays);
         var mvToday=fmtDateKey(new Date());
         var mvFacKeys=Object.keys(mvCnt).sort(function(a,b){return mvCnt[b]-mvCnt[a];});
-        mvBody='<button id="btn-mv-back" style="background:none;border:1px solid #cbd5e1;border-radius:6px;padding:8px 14px;margin-bottom:12px;cursor:pointer;font-family:inherit;font-size:.95rem;">← 一覧へ戻る</button>'
-          +'<div style="font-weight:700;font-size:1.1rem;margin-bottom:4px;">'+esc(moveStaffSel)+'</div>'
-          +'<div style="font-size:.9rem;color:#475569;margin-bottom:10px;">登録施設：'+esc(mvHome||"なし")+'　出勤 '+mvDays.length+'日</div>'
-          +'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">'
+        mvBody='<div style="font-size:.95rem;color:#475569;margin-bottom:8px;">登録施設：'+esc(mvHome||"なし")+'　出勤 '+mvDays.length+'日'+(mvMoved[moveStaffSel]?'　<span style="color:#b45309;font-weight:700;">移動 '+mvMoved[moveStaffSel]+'日</span>':'')+'</div>'
+          +'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">'
           +mvFacKeys.map(function(f){
             var other=mvHome&&f!==mvHome;
             return'<span style="border-radius:4px;padding:4px 10px;font-size:.9rem;font-weight:700;'+(other?'background:#fef3c7;color:#92400e;border:1px solid #fde68a;':'background:#f1f5f9;color:#334155;border:1px solid #e2e8f0;')+'">'+esc(f)+' '+mvCnt[f]+'日</span>';
           }).join("")+'</div>'
-          +(mvDays.length
-            ?mvDays.map(function(d){
-              var dt=new Date(d.date+"T00:00:00");
-              var wd=isNaN(dt)?"":"("+"日月火水木金土".charAt(dt.getDay())+")";
-              return'<div style="border-bottom:1px solid #f1f5f9;padding:9px 4px;'+(d.moved?'background:#fffbeb;':'')+'">'
-                +'<div style="font-family:monospace;font-weight:700;font-size:.92rem;color:'+(d.moved?'#b45309':'#334155')+';">'+esc(d.date.slice(5).replace("-","/"))+wd+(d.moved?'　移動あり':'')+'</div>'
-                +'<div style="font-size:.95rem;margin-top:3px;line-height:1.6;">'
-                +d.segs.map(function(sg){
-                  var other=d.home&&sg.fac!==d.home;
-                  var to=sg.to===null?(d.date===mvToday?"勤務中":"退勤なし"):(sg.to||"退勤なし");
-                  return'<span style="white-space:nowrap;'+(other?'font-weight:700;color:#92400e;':'')+'">'+esc(sg.fac||"施設不明")+' '+esc(sg.from||"")+'〜'+esc(to)+'</span>';
-                }).join(' <span style="color:#94a3b8;">→</span> ')
-                +'</div></div>';
-            }).join("")
-            :'<div class="empty" style="padding:20px 0;">この月の出勤はありません</div>');
+          +'<div style="font-size:.85rem;color:#64748b;margin-bottom:6px;"><span style="background:#fffbeb;border:1px solid #fde68a;padding:0 6px;">黄色</span>＝移動した日　—＝出勤なし</div>'
+          +'<div style="border-top:1px solid #e5e7eb;">'
+          +buildMonthMoveRows(mvDays,selMonth).map(function(row){
+            var d=row.day;
+            var wdc=row.wd===0?'#dc2626':row.wd===6?'#2563eb':'#334155';
+            var body=!d?'<span style="color:#cbd5e1;">—</span>'
+              :d.segs.map(function(sg){
+                var other=d.home&&sg.fac!==d.home;
+                var to=sg.to===null?(d.date===mvToday?"勤務中":"退勤なし"):(sg.to||"退勤なし");
+                return'<span style="white-space:nowrap;'+(other?'font-weight:700;color:#92400e;':'')+'">'+esc(sg.fac||"施設不明")+' '+esc(sg.from||"")+'〜'+esc(to)+'</span>';
+              }).join(' <span style="color:#94a3b8;">→</span> ');
+            return'<div style="display:flex;gap:10px;align-items:baseline;border-bottom:1px solid #f1f5f9;padding:8px 4px;'+(d&&d.moved?'background:#fffbeb;':'')+'">'
+              +'<div style="flex:0 0 3.6em;font-family:monospace;font-weight:700;font-size:.95rem;color:'+wdc+';">'+(+row.date.slice(8))+'('+"日月火水木金土".charAt(row.wd)+')</div>'
+              +'<div style="flex:1;font-size:.95rem;line-height:1.6;">'+body+'</div></div>';
+          }).join("")
+          +'</div>';
       }
       tc='<div class="admin-card">'
         +'<div class="admin-title">🔀 施設移動</div>'
-        +'<select id="sel-month-mv" style="width:100%;margin-bottom:12px;">'+monOptsMv+'</select>'
+        +'<select id="sel-month-mv" style="width:100%;margin-bottom:10px;font-size:16px;min-height:44px;">'+monOptsMv+'</select>'
+        +(mvKnown&&mvNames.length
+          ?'<div style="display:flex;gap:6px;align-items:center;margin-bottom:12px;">'
+            +'<button id="btn-mv-prev" style="'+mvNavBtn+(mvIdx<=0?'opacity:.35;cursor:default;':'')+'"'+(mvIdx<=0?' disabled':'')+'>◀</button>'
+            +'<select id="sel-staff-mv" style="flex:1;min-width:0;font-size:16px;min-height:44px;">'+mvStaffOpts+'</select>'
+            +'<button id="btn-mv-next" style="'+mvNavBtn+(mvIdx>=mvNames.length-1?'opacity:.35;cursor:default;':'')+'"'+(mvIdx>=mvNames.length-1?' disabled':'')+'>▶</button>'
+            +'</div>'
+          :'')
         +mvBody+'</div>';
     }
 
@@ -10455,11 +10484,14 @@ function _renderInner(){
     // 施設移動タブ
     var mvSelM=document.getElementById("sel-month-mv");
     if(mvSelM)mvSelM.onchange=function(){selMonth=mvSelM.value;render();};
-    Array.prototype.forEach.call(document.querySelectorAll("[data-mv-staff]"),function(b){
-      b.onclick=function(){moveStaffSel=b.getAttribute("data-mv-staff")||"";render();window.scrollTo(0,0);};
-    });
-    var mvBack=document.getElementById("btn-mv-back");
-    if(mvBack)mvBack.onclick=function(){moveStaffSel="";render();};
+    var mvSelS=document.getElementById("sel-staff-mv");
+    if(mvSelS){
+      mvSelS.onchange=function(){moveStaffSel=mvSelS.value;render();};
+      var mvStep=function(k){var o=mvSelS.options,i=mvSelS.selectedIndex+k;if(i>=0&&i<o.length){moveStaffSel=o[i].value;render();}};
+      var mvPrev=document.getElementById("btn-mv-prev"),mvNext=document.getElementById("btn-mv-next");
+      if(mvPrev)mvPrev.onclick=function(){mvStep(-1);};
+      if(mvNext)mvNext.onclick=function(){mvStep(1);};
+    }
     var supCsvSum=document.getElementById("btn-sup-csv-sum");
     if(supCsvSum)supCsvSum.onclick=function(){
       var sr=records.filter(function(r){return monthKey(r.date)===selMonth&&!r.deleted;});
