@@ -58,6 +58,7 @@
 | 打刻画面の自動復帰（打刻後5秒・放置60秒で一覧へ） | [`punch-auto-home.md`](docs/features/punch-auto-home.md) | `node scripts/test-punch-auto-home.js`（画面変更時は `tests/visual/punch-auto-home.js`） |
 | 応援ありのスタッフの「施設を選ぶ画面」（穂乃味） | [`support-pick.md`](docs/features/support-pick.md) | `node tests/visual/support-pick.js` |
 | 管理者による勤怠編集・打刻漏れの修正・施設変更の押し忘れ | [`admin-attendance-edit.md`](docs/features/admin-attendance-edit.md) | `node scripts/test-admin-attendance-edit.js` / `node scripts/test-punch-miss-fix.js` / `node scripts/test-manual-facility-change.js` |
+| 施設移動の履歴（管理者メニュー「施設移動」・穂乃味だけ） | [`move-history.md`](docs/features/move-history.md) | `node scripts/test-move-history.js` |
 | 退勤前の賄い確認 | [`meal-clockout.md`](docs/features/meal-clockout.md) | `node scripts/test-meal-clockout.js` |
 | 打刻時の顔撮影 | [`face-photo.md`](docs/features/face-photo.md) | `node scripts/test-face-photo.js` |
 | 施設端末の持ち出し検知 | [`device-watch.md`](docs/features/device-watch.md) | `node scripts/test-device-watch.js` |
