@@ -72,14 +72,41 @@ function facilityNames(raw) {
 }
 
 /**
+ * 退勤した時点で働いていた施設（その日の出勤・施設変更から決める。画面の getCurrentWorkFacility と同じ決め方）。
+ * ★ 退勤の打刻そのものには勤務先が入らず、facilityName は「押した端末の施設、無ければ所属施設」なので、
+ *   応援先で働いて施設URLの無い端末で退勤すると所属施設が出てしまう（2026-12-14 ユーザー指摘・ハルイロで退勤→ミュゲ貝塚と表示）。
+ * dayRaw は tc5_records の date 索引で読んだその日の打刻（オブジェクト or 配列）。決められなければ ""。
+ */
+function workFacilityAt(dayRaw, rec) {
+  if (!dayRaw || typeof dayRaw !== "object" || !rec) return "";
+  const t0 = Date.parse(rec.timestamp);
+  if (!isFinite(t0)) return "";
+  const list = (Array.isArray(dayRaw) ? dayRaw : Object.keys(dayRaw).map(function (k) { return dayRaw[k]; }))
+    .filter(function (r) {
+      return r && typeof r === "object" && !r.deleted && r.staff === rec.staff && r.date === rec.date
+        && isFinite(Date.parse(r.timestamp)) && Date.parse(r.timestamp) <= t0
+        && (r.type === "clockIn" || r.type === "facilityChange" || r.type === "clockOut")
+        && !(r.type === "clockOut" && ((rec.eventId && r.eventId === rec.eventId) || (rec.id && r.id === rec.id)) && Date.parse(r.timestamp) === t0);
+    })
+    .sort(function (a, b) { return Date.parse(a.timestamp) - Date.parse(b.timestamp); });
+  let fac = "", open = false;
+  for (const r of list) {
+    if (r.type === "clockIn") { open = true; fac = r.workFacility || r.facilityName || ""; }
+    else if (r.type === "clockOut") { open = false; fac = ""; }
+    else if (r.type === "facilityChange" && open) { fac = r.workFacility || r.facilityName || fac; }
+  }
+  return open && typeof fac === "string" ? fac : "";
+}
+
+/**
  * 例: 「谷村さん 退勤 18:05（ナナイロ）」／当日以外は「谷村さん 退勤 12/10 16:22（ミュゲ貝塚）」
  * ★ 施設名は打刻レコードの値だが、施設マスタにある名前と一致するときだけ載せる（任意の文字列を社長の LINE に出させない）。
  *   氏名（姓）は tc5_staff（管理者だけが書ける）の値、時刻は check() で形を確かめた値。
  */
-function message(rec, staff, facilities, nowMs) {
+function message(rec, staff, facilities, nowMs, workFac) {
   const nm = (staff && typeof staff.lastName === "string" && staff.lastName.trim()) ? staff.lastName.trim() : String(rec.staff).trim();
   const known = facilities instanceof Set ? facilities : new Set();
-  const fac = [rec.workFacility, rec.facilityName, rec.homeFacility].find(function (x) { return typeof x === "string" && known.has(x); });
+  const fac = [workFac, rec.workFacility, rec.facilityName, rec.homeFacility].find(function (x) { return typeof x === "string" && known.has(x); });
   // 当日以外の退勤（オフラインで後から届いた分）は日付を付ける（今日の退勤と見誤らないように。2026-12-11 ユーザー指摘）
   const md = rec.date === todayJst(nowMs) ? "" : (Number(rec.date.slice(5, 7)) + "/" + Number(rec.date.slice(8, 10)) + " ");
   return nm + "さん 退勤 " + md + rec.time + (fac ? "（" + fac + "）" : "");
@@ -98,5 +125,5 @@ function retryKey(eventId) {
 
 module.exports = {
   DEFAULT_STAFF, MAX_AGE_DAYS, EVENT_ID_RE, TIME_RE, DAILY_PER_STAFF, DAILY_TOTAL,
-  clockOutNotifyOn, staffArray, todayJst, check, facilityNames, message, staffKey, retryKey,
+  clockOutNotifyOn, staffArray, todayJst, check, facilityNames, workFacilityAt, message, staffKey, retryKey,
 };

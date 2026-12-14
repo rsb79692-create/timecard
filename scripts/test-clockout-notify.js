@@ -47,6 +47,13 @@ require.cache[require.resolve(path.join(ROOT, "api", "_lib", "google.js"))] = {
       DB[p] = cur;
       return v;
     },
+    async dbGetRange(p, child, a, b) {
+      if (p !== "tc5_records" || child !== "date" || a !== b) throw new Error("unexpected range " + p);
+      if (DB["__rangeFail"]) throw new Error("rtdb range failed");
+      const out = {};
+      Object.keys(DB).forEach(function (k) { const m = /^tc5_records\/(.+)$/.exec(k); if (m && DB[k] && DB[k].date === a) out[m[1]] = JSON.parse(JSON.stringify(DB[k])); });
+      return out;
+    },
     async dbPutIfAbsent(p, v) { if (Object.prototype.hasOwnProperty.call(DB, p)) return false; DB[p] = v; return true; },
     async httpRequest(url, opt, body) {
       if (url !== "https://api.line.me/v2/bot/message/push") throw new Error("unexpected url " + url);
@@ -163,6 +170,45 @@ function reset() {
   DB["tc5_records/ev-real-shape"] = { id: "ev-real-shape", eventId: "ev-real-shape", staff: "谷村純一", type: "clockOut", date: today, time: "18:05", timestamp: "x", facilityName: "ナナイロ" };
   r = await call({ idToken: TOK, eventId: "ev-real-shape" });
   check("実際の退勤の形（facilityName だけ）で「谷村さん 退勤 18:05（ナナイロ）」", SENT.length === 1 && SENT[0].messages[0].text === "谷村さん 退勤 18:05（ナナイロ）", SENT[0] && SENT[0].messages[0].text);
+
+  console.log("3b. 退勤した施設はその日の出勤・施設変更から決める（2026-12-14 ハルイロで退勤→ミュゲ貝塚と出た）");
+  function ts(hm) { return today + "T" + hm + ":00+09:00"; }
+  reset();
+  DB["master/locations"].push({ name: "ハルイロ" });
+  DB["tc5_records/ci-1"] = { id: "ci-1", staff: "谷村純一", type: "clockIn", date: today, time: "09:00", timestamp: ts("09:00"), facilityName: "ミュゲ貝塚", workFacility: "ハルイロ", homeFacility: "ミュゲ貝塚" };
+  DB["tc5_records/co-0000001"] = { id: "co-0000001", eventId: "co-0000001", staff: "谷村純一", type: "clockOut", date: today, time: "15:57", timestamp: ts("15:57"), facilityName: "ミュゲ貝塚" };
+  r = await call({ idToken: TOK, eventId: "co-0000001" });
+  check("応援先ハルイロで出勤→所属の端末で退勤でも（ハルイロ）", SENT.length === 1 && SENT[0].messages[0].text === "谷村さん 退勤 15:57（ハルイロ）", SENT[0] && SENT[0].messages[0].text);
+
+  reset();
+  DB["master/locations"].push({ name: "ハルイロ" });
+  DB["tc5_records/ci-2"] = { id: "ci-2", staff: "谷村純一", type: "clockIn", date: today, time: "09:00", timestamp: ts("09:00"), facilityName: "ミュゲ貝塚", workFacility: "ミュゲ貝塚" };
+  DB["tc5_records/fc-2"] = { id: "fc-2", staff: "谷村純一", type: "facilityChange", date: today, time: "12:00", timestamp: ts("12:00"), facilityName: "ミュゲ貝塚", workFacility: "ハルイロ" };
+  DB["tc5_records/xx-2"] = { id: "xx-2", staff: "山田花子", type: "clockIn", date: today, time: "09:00", timestamp: ts("09:00"), workFacility: "ナナイロ" };
+  DB["tc5_records/co-0000002"] = { id: "co-0000002", eventId: "co-0000002", staff: "谷村純一", type: "clockOut", date: today, time: "16:00", timestamp: ts("16:00"), facilityName: "ミュゲ貝塚" };
+  r = await call({ idToken: TOK, eventId: "co-0000002" });
+  check("施設変更でハルイロへ移ってから退勤 →（ハルイロ）", SENT.length === 1 && SENT[0].messages[0].text === "谷村さん 退勤 16:00（ハルイロ）", SENT[0] && SENT[0].messages[0].text);
+
+  reset();
+  DB["master/locations"].push({ name: "ハルイロ" });
+  DB["tc5_records/ci-3"] = { id: "ci-3", staff: "谷村純一", type: "clockIn", date: today, time: "09:00", timestamp: ts("09:00"), workFacility: "ハルイロ" };
+  DB["tc5_records/co-0000003"] = { id: "co-0000003", eventId: "co-0000003", staff: "谷村純一", type: "clockOut", date: today, time: "16:00", timestamp: ts("16:00"), facilityName: "ミュゲ貝塚" };
+  DB["__rangeFail"] = true;
+  r = await call({ idToken: TOK, eventId: "co-0000003" });
+  check("その日の打刻を読めなくても通知は止めない（従来の施設名）", SENT.length === 1 && SENT[0].messages[0].text === "谷村さん 退勤 16:00（ミュゲ貝塚）", SENT[0] && SENT[0].messages[0].text);
+
+  check("施設マスタに無い勤務先は載せず、次の候補へ", C.message({ staff: "谷村純一", date: today, time: "16:00", facilityName: "ミュゲ貝塚" }, { lastName: "谷村" }, new Set(["ミュゲ貝塚"]), undefined, "偽の施設") === "谷村さん 退勤 16:00（ミュゲ貝塚）");
+  check("2回目の勤務の施設を使い、退勤より後の施設変更は数えない", C.workFacilityAt({
+    a: { staff: "S", date: "2026-12-14", type: "clockIn", timestamp: ts("06:00"), workFacility: "A" },
+    b: { staff: "S", date: "2026-12-14", type: "clockOut", timestamp: ts("09:00") },
+    c: { staff: "S", date: "2026-12-14", type: "clockIn", timestamp: ts("10:00"), workFacility: "B" },
+    d: { staff: "S", date: "2026-12-14", type: "clockOut", timestamp: ts("15:00"), eventId: "d" },
+    e: { staff: "S", date: "2026-12-14", type: "facilityChange", timestamp: ts("16:00"), workFacility: "C" },
+  }, { staff: "S", date: "2026-12-14", timestamp: ts("15:00"), eventId: "d" }) === "B");
+  check("削除済みの出勤は使わない", C.workFacilityAt({
+    a: { staff: "S", date: "2026-12-14", type: "clockIn", timestamp: ts("06:00"), workFacility: "A", deleted: true },
+  }, { staff: "S", date: "2026-12-14", timestamp: ts("15:00") }) === "");
+  delete DB["__rangeFail"];
 
   console.log("4a. 管理画面の保存（index.html の保存行をそのまま実行）");
   {

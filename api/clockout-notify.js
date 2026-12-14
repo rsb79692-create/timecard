@@ -26,6 +26,9 @@ const C = require("./_lib/clockout-notify");
 const MIN_MS = 40;
 // 1トークン（端末）あたり10分の上限。退勤は1日十数件なので十分に余る。
 const LIMIT_PER_TOKEN = 30;
+// その日の打刻を読むときの上限（施設名を決めるためだけ。超えたら従来の施設名）
+const DAY_MAX_BYTES = 4 * 1024 * 1024;
+const DAY_READ_MS = 3000;
 
 async function pushLine(token, to, text, retryKey) {
   const bodyStr = JSON.stringify({ to: to, messages: [{ type: "text", text: text }] });
@@ -87,6 +90,18 @@ module.exports = T.handler(async function handler(req, res) {
       return done(503, "not_configured");
     }
 
+    // 退勤した施設＝その日の出勤・施設変更から決める（読めなければ従来どおり打刻の施設名。通知は止めない）。
+    // ★ 1回だけの印を取る前に読む（読み取りが長引いて印が sending のまま残り、通知が失われないように）。
+    //   大きさ・時間に上限を付け、超えたら施設名だけ従来どおりにする。
+    let workFac = "";
+    try {
+      const day = await Promise.race([
+        G.dbGetRange("tc5_records", "date", rec.date, rec.date, DAY_MAX_BYTES),
+        new Promise(function (_, rej) { setTimeout(function () { rej(new Error("timeout")); }, DAY_READ_MS).unref?.(); }),
+      ]);
+      workFac = C.workFacilityAt(day, rec);
+    } catch (e) { console.error("[clockout-notify] day read failed", cid); workFac = ""; }
+
     const mark = "clockoutNotify/" + eventId;
     const claimed = await G.dbPutIfAbsent(mark, { at: { ".sv": "timestamp" }, date: rec.date, state: "sending" });
     if (!claimed) return res.status(200).json({ ok: true, already: true });
@@ -103,7 +118,7 @@ module.exports = T.handler(async function handler(req, res) {
     }
 
     let sent = false;
-    try { sent = await pushLine(LINE_TOKEN, LINE_TO, C.message(rec, chk.staff, C.facilityNames(locRaw)), C.retryKey(eventId)); } catch (e) { sent = false; }
+    try { sent = await pushLine(LINE_TOKEN, LINE_TO, C.message(rec, chk.staff, C.facilityNames(locRaw), undefined, workFac), C.retryKey(eventId)); } catch (e) { sent = false; }
     if (!sent) {
       // 送れなかった印は消して、次の呼び出しで送り直せるようにする
       try { await G.dbPut(mark, null); } catch (e) { console.error("[clockout-notify] release failed", cid); }
