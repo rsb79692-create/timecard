@@ -11756,6 +11756,15 @@ function mdocNoTemp(fac,staff){
   var l=Object.prototype.hasOwnProperty.call(MDOC_NO_TEMP_STAFF,fac)?MDOC_NO_TEMP_STAFF[fac]:null;
   return !!l&&l.indexOf(String(staff||"").replace(/[\s\u3000]/g,""))>=0;
 }
+// ★ 2026-12-16 社長指示: 応援の人は「日中を任せる人」に数えない（2026-11-27）の個人の例外（施設ごと）。ここにいる人は応援でも任せる相手に数える。
+//   ミュゲの泉 12/16: 応援の谷口さんが勤務中なのに、9時に帰った松本さんに日中の温度を聞いた。
+//   氏名は空白を除いて比べ、登録が姓だけなら先頭一致（tc5_staff の表記〔名の有無〕を確かめられなかったため）。
+var MDOC_DAY_LATER_SUPPORT_STAFF={"ミュゲの泉":["谷口"]};
+function mdocDayLaterSupportOk(fac,staff){
+  var l=Object.prototype.hasOwnProperty.call(MDOC_DAY_LATER_SUPPORT_STAFF,fac)?MDOC_DAY_LATER_SUPPORT_STAFF[fac]:null;
+  var n=String(staff||"").replace(/[\s　]/g,"");
+  return !!l&&!!n&&l.some(function(x){return n.indexOf(x)===0;});
+}
 function mdocFacilityOn(fac){return !!fac&&MDOC_FACILITIES.indexOf(fac)>=0;}
 function mdocStartFor(fac){var f=Object.prototype.hasOwnProperty.call(MDOC_FACILITY_FROM,fac)?MDOC_FACILITY_FROM[fac]:"";return f>MDOC_START_DATE?f:MDOC_START_DATE;}
 var _mdocDevLoading={};
@@ -11978,10 +11987,11 @@ function mdocPlan(type,staff,fac,d){
     //   先に帰る人には日中の温度を聞かずその人に任せる。未登録・日中の無い閉め等の人は数えない。
     //   既知の弱点（ユーザー了承済み）: 日中と閉めの両方の人が17時以降まで残ると、その人には夕方しか聞かないため日中が空欄になる。
     //   17時以降は朝からの勤務中（押し忘れ）を数えない。温度を聞かないスタッフも数えない。
+    //   応援の人は数えない（_mdocSupportIn）。ただし MDOC_DAY_LATER_SUPPORT_STAFF の人は数える（2026-12-16 社長指示）。
     var dayLater=function(){
       return Object.keys(open).some(function(k){
         var o=open[k],kt=mdocShiftTypes(k);
-        if(k===staff||!o.open||o.fac!==fac||!kt.length||!(kt.indexOf("day")>=0||!mdocMayClose(k))||mdocNoTemp(fac,k)||_mdocSupportIn(k,fac))return false;
+        if(k===staff||!o.open||o.fac!==fac||!kt.length||!(kt.indexOf("day")>=0||!mdocMayClose(k))||mdocNoTemp(fac,k)||(_mdocSupportIn(k,fac)&&!mdocDayLaterSupportOk(fac,k)))return false;
         return !(hour>=MDOC_FORGOT_OUT_HOUR&&o.inHour!==null&&o.inHour<12);
       });
     };

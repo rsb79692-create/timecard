@@ -779,6 +779,35 @@ console.log("■ 穂乃味以外・テスト画面では何もしない（判定
       check("別の施設で勤務中の日中の人は数えない", p6 && p6.slot === 1);
     }
     {
+      // 2026-11-27 ユーザー指示: 応援の人（所属施設がこの施設でない人）は日中を任せる人に数えない
+      // 2026-12-16 社長指示: ただしミュゲの泉の谷口さんは応援でも任せる相手に数える（個人の例外）
+      const all = ["open", "day", "close", "full", "split"];
+      const LOC = (name, types, loc) => ({ name: name, shiftTypes: types, location: loc });
+      const st = [LOC("松本", ["open", "day"], FAC), LOC("谷口", all, "ナナイロ"), LOC("谷口 清", all, "ナナイロ"),
+        LOC("応援", all, "ナナイロ"), LOC("小山", ["day", "close"], FAC)];
+      const c1 = mk([r("松本", "clockIn", 7), r("谷口", "clockIn", 7)], st);
+      check("泉で応援の谷口さんが勤務中なら、先に帰る人に日中を聞かない", c1.mdocPlan("clockOut", "松本", FAC, at(DK, 9)) === null);
+      const c1b = mk([r("松本", "clockIn", 7), r("谷口 清", "clockIn", 7)], st);
+      check("谷口さんの氏名に名・空白が入っていても同じ（姓の先頭一致）", c1b.mdocPlan("clockOut", "松本", FAC, at(DK, 9)) === null);
+      const c1c = mk([r("松本", "clockIn", 7), r("谷口", "clockIn", 7), r("松本", "clockOut", 9)], st);
+      const pt = c1c.mdocPlan("clockOut", "谷口", FAC, at(DK, 11));
+      check("残った谷口さんの退勤で日中の温度を聞く", pt && pt.slot === 1);
+      const c2 = mk([r("松本", "clockIn", 7), r("応援", "clockIn", 7)], st);
+      const p2 = c2.mdocPlan("clockOut", "松本", FAC, at(DK, 9));
+      check("ほかの応援の人は今までどおり数えない（先に帰る人に日中を聞く）", p2 && p2.slot === 1);
+      const c3 = mk([r("松本", "clockIn", 7), r("小山", "clockIn", 7)], st);
+      check("所属がこの施設の日中の人は今までどおり数える", c3.mdocPlan("clockOut", "松本", FAC, at(DK, 9)) === null);
+      const NANA = "ナナイロ";
+      const stN = [LOC("茂野", ["open", "day"], NANA), LOC("谷村", all, "ミュゲ春木"), LOC("谷口", all, "ミュゲの泉")];
+      const rn = (staff, type, hh) => r(staff, type, hh, { facilityName: NANA, workFacility: type === "clockIn" ? NANA : undefined });
+      const cN = mk([rn("茂野", "clockIn", 7), rn("谷村", "clockIn", 8)], stN);
+      const pN = cN.mdocPlan("clockOut", "茂野", NANA, at(DK, 10));
+      check("ナナイロで応援の谷村さんが勤務中でも、先に帰る人に日中を聞く（11/27 のまま）", pN && pN.slot === 1);
+      const cN2 = mk([rn("茂野", "clockIn", 7), rn("谷口", "clockIn", 8)], stN);
+      const pN2 = cN2.mdocPlan("clockOut", "茂野", NANA, at(DK, 10));
+      check("谷口さんの例外はミュゲの泉だけ（他施設へ応援の谷口さんは数えない）", pN2 && pN2.slot === 1);
+    }
+    {
       const c = mk([r("間抜け", "clockIn", 6)], staff);
       const pb = c.mdocPlan("breakStart", "間抜け", FAC, at(DK, 12));
       check("間抜けの人の休憩開始: 日中の温度を聞く（衛生・保存食は聞かない）", pb && pb.slot === 1 && pb.hyg === false && pb.hozon === false);
