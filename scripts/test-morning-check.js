@@ -1448,7 +1448,10 @@ const FAC = ["ナナイロ", "ココラ", "ミュゲ貝塚", "ミュゲ春木"];
     eq("マンテールの朝出勤確認は有効", MT.MORNING_CFG.enabled, true);
     eq("通知の見出しはマンテール タイムカード", MT.MORNING_CFG.appName, "マンテール タイムカード");
     eq("施設はオーナー決定の13施設（順序も含めて一致。デイサービス成幸花山 は 2026-12-04 追加）", arr(MT.DEFAULT_FACILITIES), JSON.stringify(MANTEL_FACILITIES));
-    eq("朝通知の除外施設は無い", arr(MT.NOTIFY_EXCLUDE), "[]");
+    eq("朝通知の除外施設は 酒井PC だけ（2026-12-23 社長指示）", arr(MT.NOTIFY_EXCLUDE), JSON.stringify(["酒井PC"]));
+    eq("除外の 酒井PC は期待件数に影響しない（defaultFacilities に無い）",
+      JSON.stringify(MT.CHECK_HOURS.map((h) => MT.expectedFacilityCountForHour(h, []))),
+      JSON.stringify(MT.CHECK_HOURS.map((h) => MT.DEFAULT_FACILITIES.filter((n) => MT.resolveCheckHour(n) === h).length)));
     eq("判定時刻は 5時・5時30分・6時・6時30分・9時", arr(MT.CHECK_HOURS), "[5,5.5,6,6.5,9]");
     eq("既定の判定時刻は6時", MT.DEFAULT_CHECK_HOUR, 6);
     eq("既定と異なる判定時刻（2026-12-07 オーナー指示）", JSON.stringify(MT.LATE_CHECK_FACILITIES),
