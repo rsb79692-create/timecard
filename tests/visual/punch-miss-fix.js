@@ -229,6 +229,17 @@ async function main() {
   const logTxt = await page.evaluate(() => document.querySelector("#app").innerText);
   check("修正履歴：理由「打刻漏れ」と修正後の時刻（17:30・18:00）が出る",
     /打刻漏れ/.test(logTxt) && /08:30\s+17:30/.test(logTxt) && /09:00\s+18:00/.test(logTxt), logTxt.slice(0, 600));
+  await page.evaluate(() => {
+    const day = { staff: "佐藤 花子", date: "2026-09-21", editedByAdmin: true, adjustReason: "miss", adjustReasonLabel: "打刻漏れ", adjustComment: "", adjustedAt: "2026-09-24T01:00:00.000Z", originalClockIn: "09:00", originalClockOut: "18:00", correctedClockIn: "09:00", correctedClockOut: "18:00" };
+    window.__brk = [Object.assign({ id: "t_bs", type: "breakStart", time: "12:30", editHistory: [{ time: "12:00" }] }, day), Object.assign({ id: "t_be", type: "breakEnd", time: "13:30", manualAdd: true }, day)];
+    records.push(...window.__brk); render();
+  }); await settle(page);
+  const brkTxt = await page.evaluate(() => document.querySelector("#app").innerText);
+  check("修正履歴：休憩の修正は休憩の時刻を前→後で出す（後から足した分の修正前は「−」）",
+    /休憩開始\s+12:00\s+休憩開始\s+12:30/.test(brkTxt) && /休憩終了\s+−\s+休憩終了\s+13:30/.test(brkTxt), brkTxt.slice(-600));
+  await page.evaluate(() => { const t = [...document.querySelectorAll("th")].find((x) => x.textContent === "修正前"); t.scrollIntoView({ block: "center" }); t.closest("table").parentNode.scrollLeft = 90; });
+  await page.screenshot({ path: path.join(OUT, "5-adjustlog-break.png") });
+  await page.evaluate(() => { window.__brk.forEach((r) => records.splice(records.indexOf(r), 1)); render(); }); await settle(page);
   const csv = await page.evaluate(() => {
     let out = ""; const orig = window.dlCSV; window.dlCSV = function (c) { out = c; };
     try { const recs = records.filter((r) => monthKey(r.date) === "2026-09" && !r.deleted); dlStaffDetailCSV("2026-09", recs, staffList, approvals); } finally { window.dlCSV = orig; }

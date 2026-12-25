@@ -5643,6 +5643,18 @@ function adminFillMissing(snm,date,type,time,onAbort){
   if(rec)pmShowUndo(rec,hadApv);
   return rec;
 }
+// 修正履歴の1行の「修正前・修正後」。出勤・退勤はその日の「出勤　退勤」を並べる。
+// 休憩開始・休憩終了・施設変更は、出勤・退勤の時刻では何を直したか分からないので、種類の名前とその打刻の時刻を出す。
+// 直前の時刻は editHistory の最後（新しく足した打刻は履歴が無いので「−」）。
+function adjLogCells(r){
+  if(r.type!=="clockIn"&&r.type!=="clockOut"){
+    var h=r.editHistory,last=Array.isArray(h)&&h.length?h[h.length-1]:null;
+    var lbl=TYPE_LABEL[r.type]||r.type||"";
+    return{before:lbl+"　"+((last&&last.time)||r.editedFrom||"−"),after:lbl+"　"+(r.time||"−")};
+  }
+  var inn=r.type==="clockIn"?r.time:r.correctedClockIn,out=r.type==="clockOut"?r.time:r.correctedClockOut;
+  return{before:(r.originalClockIn||"−")+"　"+(r.originalClockOut||"−"),after:(inn||r.time||"−")+"　"+(out||"−")};
+}
 // 「元に戻す」：埋めた打刻を論理削除し、同時に付いた自動承認も外す（時刻と承認を1回の多パス更新で戻す）
 function pmUndoFill(rec,hadApv){
   if(apvSaveBusy(rec.staff,rec.date))return false;
@@ -9496,15 +9508,12 @@ function _renderInner(){
       var adjLogRows=adjRecs.length
         ?adjRecs.map(function(r){
           var adjDt=(r.adjustedAt||r.editedAt||"").replace("T"," ").slice(0,16);
-          var origIn=r.originalClockIn||"−",origOut=r.originalClockOut||"−";
-          var corrIn=r.correctedClockIn||r.time,corrOut=r.correctedClockOut||"−";
-          if(r.type==="clockIn"){corrIn=r.time;}
-          if(r.type==="clockOut"){corrOut=r.time;}
+          var adjCells=adjLogCells(r);
           return'<tr style="border-bottom:1px solid #e9ecef;">'
             +'<td style="padding:5px 8px;font-size:.82rem;white-space:nowrap;">'+esc(r.date)+'</td>'
             +'<td style="padding:5px 8px;font-size:.85rem;font-weight:700;">'+esc(r.staff)+'</td>'
-            +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#6b7280;">'+esc(origIn||"−")+'　'+esc(origOut||"−")+'</td>'
-            +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#0f172a;font-weight:700;">'+esc(corrIn||"−")+'　'+esc(corrOut||"−")+'</td>'
+            +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#6b7280;">'+esc(adjCells.before)+'</td>'
+            +'<td style="padding:5px 8px;font-family:monospace;font-size:.82rem;white-space:nowrap;color:#0f172a;font-weight:700;">'+esc(adjCells.after)+'</td>'
             +'<td style="padding:5px 8px;font-size:.82rem;white-space:nowrap;">'+esc(r.adjustReasonLabel)+'</td>'
             +'<td style="padding:5px 8px;font-size:.75rem;color:#8496a7;white-space:nowrap;">'+esc(adjDt)+'</td>'
             +'</tr>'

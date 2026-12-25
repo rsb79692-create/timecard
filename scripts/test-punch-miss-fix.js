@@ -312,6 +312,23 @@ console.log("\n[7] saveRecordWithApproval：承認キーを消す多パス更新
 }
 
 // ============================================================================
+console.log("\n[7b] 修正履歴の「修正前・修正後」（adjLogCells）");
+{
+  const c = makeCtx();
+  const day = { originalClockIn: "09:48", originalClockOut: "18:31", correctedClockIn: "09:48", correctedClockOut: "18:31" };
+  const J = function (r) { const x = c.adjLogCells(Object.assign({}, day, r)); return x.before + " → " + x.after; };
+  const eq = function (name, got, want) { check(name, got === want, got); };
+  eq("休憩開始の修正は、直前の休憩時刻と修正後を出す", J({ type: "breakStart", time: "12:30", editedFrom: "12:00", editHistory: [{ time: "12:00" }] }), "休憩開始　12:00 → 休憩開始　12:30");
+  eq("2回直した休憩は、直前の時刻を出す", J({ type: "breakEnd", time: "13:30", editedFrom: "13:00", editHistory: [{ time: "13:00" }, { time: "13:15" }] }), "休憩終了　13:15 → 休憩終了　13:30");
+  eq("後から足した休憩の修正前は「−」", J({ type: "breakEnd", time: "13:00", manualAdd: true }), "休憩終了　− → 休憩終了　13:00");
+  eq("editHistory が無ければ editedFrom を使う", J({ type: "breakStart", time: "12:30", editedFrom: "12:05" }), "休憩開始　12:05 → 休憩開始　12:30");
+  eq("退勤の修正は従来どおり（出勤　退勤）", J({ type: "clockOut", time: "18:31", originalClockOut: "12:46" }), "09:48　12:46 → 09:48　18:31");
+  eq("出勤の修正は従来どおり", J({ type: "clockIn", time: "09:30" }), "09:48　18:31 → 09:30　18:31");
+  eq("退勤がまだ無い日の出勤の修正は従来どおり", J({ type: "clockIn", time: "09:30", originalClockOut: "", correctedClockOut: "" }), "09:48　− → 09:30　−");
+  check("修正履歴の画面が adjLogCells を使う", /var adjCells=adjLogCells\(r\);/.test(html) && /esc\(adjCells\.before\)/.test(html) && /esc\(adjCells\.after\)/.test(html));
+}
+
+// ============================================================================
 console.log("\n[8] 画面への組み込み");
 {
   check("勤怠一覧（日別）の未打刻セルに候補ボタンを出す", /\+\(!rec&&_pmT===type\?pmSuggestHtml\(nm,selDate,type\):""\)/.test(html));
