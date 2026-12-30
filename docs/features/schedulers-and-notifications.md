@@ -83,6 +83,7 @@
 
 - **GitHub PAT**: 本リポジトリ内に PAT（`ghp_…` / `github_pat_…`）や `api.github.com` / `dispatches` 呼び出しは**見つからない（未確認）**。アプリから GitHub API を叩く実装は確認できなかった。
 - **通知系まとめ**:
+  - 穂乃味の LINE の宛先は 2026-12-30 から「通知専用」グループ（GitHub Secrets と Vercel の `LINE_TO_ID` を両方変更。ユーザー承認）。通数はグループの人数分に数えられる（無料枠 月200通。12月は1人分で63通）。
   - LINE Push: GitHub Actions（`morning-check` / `morning-check-mantel` / `notify-check` / `paid-leave-notify`）から直接送信（`LINE_CHANNEL_ACCESS_TOKEN` / `LINE_TO_ID`。マンテールは `__MANTEL` 付き）。`paid-leave-notify`（有給の付与日。2026-11-03 追加）は cron `40 22 * * *` の1本だけで、外部スケジューラからは呼ばない（通知記録を持たないため二重になる）。詳細: [`paid-leave-grant-notify.md`](paid-leave-grant-notify.md)。アップロード通知は Vercel `api/line-notify.js`。
   - Discord Webhook: Vercel `api/discord-notify.js`（`DISCORD_WEBHOOK_URL`）。`index.html` がアップロード時に呼ぶ。
   - FCM Push: GitHub Actions `fcm-notify` → `scripts/fcm-check.js`（`FIREBASE_SERVICE_ACCOUNT_KEY`）。
