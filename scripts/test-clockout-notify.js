@@ -19,7 +19,8 @@ const path = require("path");
 const ROOT = path.join(__dirname, "..");
 
 process.env.LINE_CHANNEL_ACCESS_TOKEN = "test-token";
-process.env.LINE_TO_ID = "test-to";
+process.env.LINE_TO_ID = "test-group";
+process.env.LINE_TO_ID_OWNER = "test-to";
 
 const DB = Object.create(null);
 const SENT = [];
@@ -98,7 +99,7 @@ function reset() {
   SENT.length = 0; HDRS.length = 0; lineOk = true; lineStatus = 0; claims = { sub: "anon-1" }; rate = 0;
   DB["master/locations"] = [{ name: "ナナイロ" }, { name: "ミュゲ貝塚" }, { name: "ココラ" }];
   DB["tc5_staff"] = [
-    { name: "谷村純一", lastName: "谷村", location: "ミュゲ貝塚", clockOutNotify: true },
+    { name: "谷村純一", lastName: "谷村", location: "ミュゲ貝塚" },
     { name: "山田花子", lastName: "山田", location: "ナナイロ" },
     { name: "佐藤一郎", lastName: "佐藤", location: "ココラ", clockOutNotify: true },
   ];
@@ -128,7 +129,7 @@ function reset() {
   r = await call({ idToken: TOK, eventId: "ev-tanimura-01" });
   check("送信して ok/sent", r.statusCode === 200 && r.body.sent === true, JSON.stringify(r.body));
   check("文面は「谷村さん 退勤 18:05（ナナイロ）」", SENT.length === 1 && SENT[0].messages[0].text === "谷村さん 退勤 18:05（ナナイロ）", SENT[0] && SENT[0].messages[0].text);
-  check("宛先は LINE_TO_ID", SENT[0] && SENT[0].to === "test-to");
+  check("宛先は社長個人（LINE_TO_ID_OWNER）でグループではない", SENT[0] && SENT[0].to === "test-to");
   check("印は clockoutNotify/{eventId}（state:sent）", DB["clockoutNotify/ev-tanimura-01"] && DB["clockoutNotify/ev-tanimura-01"].state === "sent");
 
   console.log("3. 二重に送らない・失敗は送り直せる");
@@ -143,13 +144,13 @@ function reset() {
   r = await call({ idToken: TOK, eventId: "ev-tanimura-01" });
   check("送り直しで送れる", r.body && r.body.sent === true && SENT.length === 2);
   reset();
-  delete process.env.LINE_TO_ID;
+  delete process.env.LINE_TO_ID_OWNER;
   r = await call({ idToken: TOK, eventId: "ev-tanimura-01" });
-  check("宛先未設定は 503・印を作らない・送らない", r.statusCode === 503 && !DB["clockoutNotify/ev-tanimura-01"] && SENT.length === 0, r.statusCode);
-  process.env.LINE_TO_ID = "test-to";
+  check("社長個人の宛先が未設定なら 503・印を作らない・グループへも送らない", r.statusCode === 503 && !DB["clockoutNotify/ev-tanimura-01"] && SENT.length === 0, r.statusCode);
+  process.env.LINE_TO_ID_OWNER = "test-to";
 
   console.log("4. 対象者の判定");
-  check("未設定の谷村純一は対象外（2026-12-30 既定から外した）", C.clockOutNotifyOn({ name: "谷村純一" }) === false);
+  check("未設定の谷村純一は対象", C.clockOutNotifyOn({ name: "谷村純一" }) === true);
   check("未設定のほかの人は対象外", C.clockOutNotifyOn({ name: "山田花子" }) === false);
   check("true は対象", C.clockOutNotifyOn({ name: "山田花子", clockOutNotify: true }) === true);
   check("谷村純一でも false は対象外", C.clockOutNotifyOn({ name: "谷村純一", clockOutNotify: false }) === false);
@@ -228,8 +229,8 @@ function reset() {
       new Function("newStaff", "newN", "document", "clockOutNotifyOn", newA + "\n" + newB)(newStaff, newN, { getElementById: function () { return { checked: checked }; } }, C.clockOutNotifyOn);
       return newStaff;
     };
-    check("谷村純一にチェック → true", edit({ name: "谷村純一" }, "谷村純一", true).clockOutNotify === true);
-    check("谷村純一のチェックを外す（既定と同じ）→ 項目を消す", !("clockOutNotify" in edit({ name: "谷村純一", clockOutNotify: true }, "谷村純一", false)));
+    check("谷村純一をそのまま保存（チェックあり）→ 項目を持たない", !("clockOutNotify" in edit({ name: "谷村純一" }, "谷村純一", true)));
+    check("谷村純一のチェックを外す → false", edit({ name: "谷村純一" }, "谷村純一", false).clockOutNotify === false);
     check("ほかの人にチェック → true", edit({ name: "山田花子" }, "山田花子", true).clockOutNotify === true);
     check("ほかの人のチェックを外す（既定と同じ）→ 項目を消す", !("clockOutNotify" in edit({ name: "山田花子", clockOutNotify: true }, "山田花子", false)));
     check("谷村純一を別名に改名してチェックのまま → true", edit({ name: "谷村純一" }, "谷村二郎", true).clockOutNotify === true);

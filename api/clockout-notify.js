@@ -84,7 +84,8 @@ module.exports = T.handler(async function handler(req, res) {
     if (!chk.ok) return res.status(200).json({ ok: true, skipped: chk.reason });
 
     const LINE_TOKEN = T.notifyEnv("LINE_CHANNEL_ACCESS_TOKEN", tenant);
-    const LINE_TO = T.notifyEnv("LINE_TO_ID", tenant);
+    // ★ 宛先は社長個人だけ（LINE_TO_ID_OWNER）。LINE_TO_ID はグループなので、未設定でもそちらへ倒さない（2026-12-30）。
+    const LINE_TO = T.notifyEnv("LINE_TO_ID_OWNER", tenant);
     if (!LINE_TOKEN || !LINE_TO) {
       console.error("[clockout-notify] LINE not configured", cid);
       return done(503, "not_configured");
