@@ -9,8 +9,8 @@
  */
 "use strict";
 
-// 2026-12-11 ユーザー指示: 最初は谷村さんだけ。管理画面で個別に ON/OFF を保存した人はその値が優先。
-const DEFAULT_STAFF = Object.freeze(["谷村純一"]);
+// 2026-12-30 ユーザー指示: 既定の対象者なし（12-11 から谷村さんだけだったのを止めた）。管理画面で ON を保存した人だけ通知する。
+const DEFAULT_STAFF = Object.freeze([]);
 // 端末で保存したまま送れなかった退勤も、届いた時点で通知する。ただし古すぎる打刻では鳴らさない。
 const MAX_AGE_DAYS = 7;
 const EVENT_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;

@@ -2279,7 +2279,7 @@ function punchOutboxInstallTriggers(){
 // ・対象者の判定 clockOutNotifyOn は api/_lib/clockout-notify.js と同じ規則にする（片方だけ直さない）。
 // ・デモ・テスト（uiMode≠normal）からは送らない。結果は待たず、失敗しても打刻は止めない。
 var CLOCKOUT_NOTIFY_API="https://timecard-rho.vercel.app/api/clockout-notify";
-var CLOCKOUT_NOTIFY_DEFAULT_STAFF=["谷村純一"];   // 未設定のときの既定（管理画面で個別に保存した値が優先）
+var CLOCKOUT_NOTIFY_DEFAULT_STAFF=[];   // 未設定のときの既定＝だれも対象にしない（2026-12-30 ユーザー指示。管理画面で個別に保存した値が優先）
 var CLOCKOUT_NOTIFY_RETRY_MS=[0,30000,120000];   // 通信の失敗時だけ送り直す（同じ退勤はサーバで1回に絞られる）
 function clockOutNotifyFeature(){return TENANT_ID==="honomi"&&uiMode==="normal";}
 function clockOutNotifyOn(s){

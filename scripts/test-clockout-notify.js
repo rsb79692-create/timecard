@@ -98,7 +98,7 @@ function reset() {
   SENT.length = 0; HDRS.length = 0; lineOk = true; lineStatus = 0; claims = { sub: "anon-1" }; rate = 0;
   DB["master/locations"] = [{ name: "ナナイロ" }, { name: "ミュゲ貝塚" }, { name: "ココラ" }];
   DB["tc5_staff"] = [
-    { name: "谷村純一", lastName: "谷村", location: "ミュゲ貝塚" },
+    { name: "谷村純一", lastName: "谷村", location: "ミュゲ貝塚", clockOutNotify: true },
     { name: "山田花子", lastName: "山田", location: "ナナイロ" },
     { name: "佐藤一郎", lastName: "佐藤", location: "ココラ", clockOutNotify: true },
   ];
@@ -149,7 +149,7 @@ function reset() {
   process.env.LINE_TO_ID = "test-to";
 
   console.log("4. 対象者の判定");
-  check("未設定の谷村純一は対象", C.clockOutNotifyOn({ name: "谷村純一" }) === true);
+  check("未設定の谷村純一は対象外（2026-12-30 既定から外した）", C.clockOutNotifyOn({ name: "谷村純一" }) === false);
   check("未設定のほかの人は対象外", C.clockOutNotifyOn({ name: "山田花子" }) === false);
   check("true は対象", C.clockOutNotifyOn({ name: "山田花子", clockOutNotify: true }) === true);
   check("谷村純一でも false は対象外", C.clockOutNotifyOn({ name: "谷村純一", clockOutNotify: false }) === false);
@@ -228,8 +228,8 @@ function reset() {
       new Function("newStaff", "newN", "document", "clockOutNotifyOn", newA + "\n" + newB)(newStaff, newN, { getElementById: function () { return { checked: checked }; } }, C.clockOutNotifyOn);
       return newStaff;
     };
-    check("谷村純一をそのまま保存（チェックあり）→ 項目を持たない", !("clockOutNotify" in edit({ name: "谷村純一" }, "谷村純一", true)));
-    check("谷村純一のチェックを外す → false", edit({ name: "谷村純一" }, "谷村純一", false).clockOutNotify === false);
+    check("谷村純一にチェック → true", edit({ name: "谷村純一" }, "谷村純一", true).clockOutNotify === true);
+    check("谷村純一のチェックを外す（既定と同じ）→ 項目を消す", !("clockOutNotify" in edit({ name: "谷村純一", clockOutNotify: true }, "谷村純一", false)));
     check("ほかの人にチェック → true", edit({ name: "山田花子" }, "山田花子", true).clockOutNotify === true);
     check("ほかの人のチェックを外す（既定と同じ）→ 項目を消す", !("clockOutNotify" in edit({ name: "山田花子", clockOutNotify: true }, "山田花子", false)));
     check("谷村純一を別名に改名してチェックのまま → true", edit({ name: "谷村純一" }, "谷村二郎", true).clockOutNotify === true);
