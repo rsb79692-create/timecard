@@ -372,7 +372,7 @@ section("7. 位置情報権限の喪失");
 section("8. スイープ：端末が沈黙しても確定する");
 {
   const now = 1757000000000;
-  const fk = D.fkeyOf("ミュゲの泉");
+  const fk = D.fkeyOf("ハルイロ");
   const facs = {}; facs[fk] = Object.assign({}, BASE);
   const cfg = { dwellSec: 180, staleSec: 6 * 3600 };
 
@@ -436,7 +436,7 @@ section("8. スイープ：端末が沈黙しても確定する");
 section("8b. スイープ：受信途絶");
 {
   const now = 1757000000000;
-  const fk = D.fkeyOf("ミュゲの泉");
+  const fk = D.fkeyOf("ハルイロ");
   const facs = {}; facs[fk] = Object.assign({}, BASE);
   const cfg = { dwellSec: 180, staleSec: 6 * 3600 };
   const mk = function (o) { return Object.assign({ fkey: fk, state: "inside" }, o); };
@@ -474,6 +474,18 @@ section("8b. スイープ：受信途絶");
   plan = D.sweepPlan({ dev0000000000001: devices.dev0000000000001 }, now, cfg, offFacs);
   check("監視OFFの施設は途絶通知の対象外", plan.stales.length === 0);
 
+  // 受信途絶の通知だけを一時的に止めている施設（STALE_MUTED_FACILITIES）
+  for (const name of D.STALE_MUTED_FACILITIES) {
+    const mk = D.fkeyOf(name);
+    const mfacs = {}; mfacs[mk] = Object.assign({}, facs[fk], { name: name });
+    const quiet = { fkey: mk, state: "inside", lastSeenAt: now - 1635 * 3600 * 1000, lastJudgedAt: now - 1635 * 3600 * 1000 };
+    plan = D.sweepPlan({ dev0000000000001: quiet }, now, cfg, mfacs);
+    check(name + "：受信途絶も「判定できていない」も通知しない", plan.stales.length === 0 && plan.unjudged.length === 0);
+    plan = D.sweepPlan({ dev0000000000001: Object.assign({}, quiet, { state: "pending", outsideHits: 2,
+      pendingSince: now - 200000, lastSeenAt: now - 60000, lastJudgedAt: now - 60000 }) }, now, cfg, mfacs);
+    check(name + "：持ち出しの確定は今までどおり出る", plan.confirms.length === 1);
+  }
+
   // ★ 再アームは「時刻差」で見る。印だけで抑止すると、印を戻せなかった時点で
   //   その事象について二度と通知されない（通知が恒久的に失われる）。
   const staleMs = cfg.staleSec * 1000;
@@ -492,7 +504,7 @@ section("8b. スイープ：受信途絶");
 section("8c. スイープ：報告は届くが位置を判定できていない（フェイルクローズ）");
 {
   const now = 1757000000000;
-  const fk = D.fkeyOf("ミュゲの泉");
+  const fk = D.fkeyOf("ハルイロ");
   const facs = {}; facs[fk] = Object.assign({}, BASE);
   const cfg = { dwellSec: 180, staleSec: 6 * 3600 };
 

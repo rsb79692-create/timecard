@@ -131,6 +131,15 @@ function fkeyOf(name) {
   return crypto.createHash("sha256").update(n, "utf8").digest("hex").slice(0, 16);
 }
 
+/**
+ * 受信途絶の通知だけを一時的に止める施設（2026-12-30 社長の依頼）。
+ * ★ 止まるのは受信途絶の LINE だけ。持ち出しの確定・権限喪失・位置を判定できない通知は今までどおり出す。
+ *   監視をOFFにすると持ち出し検知まで止まるため、OFF にはしていない。
+ * ★ 再開するときは、この配列から施設名を消す。
+ */
+const STALE_MUTED_FACILITIES = ["ミュゲの泉"];
+const STALE_MUTED_FKEYS = new Set(STALE_MUTED_FACILITIES.map(fkeyOf));
+
 function isFkey(v) {
   return typeof v === "string" && /^[0-9a-f]{16}$/.test(v);
 }
@@ -460,7 +469,7 @@ function sweepPlan(devices, nowMs, cfg, facilities) {
       //   二度と通知されない**（送信失敗と巻き戻し失敗が重なると通知が恒久的に消える）。
       //   しきい値ぶん経てば必ず再通知する。24時間窓の重複抑止はそのまま効く。
       const sn = Number(d.staleNotifiedAt) || 0;
-      if (!(sn > seen) || nowMs - sn >= staleMs) {
+      if (!STALE_MUTED_FKEYS.has(d.fkey) && (!(sn > seen) || nowMs - sn >= staleMs)) {
         stales.push({ deviceId: id, dev: d, quietMs: nowMs - seen });
       }
       continue;                                     // 途絶と「判定できていない」を二重に出さない
@@ -835,7 +844,7 @@ module.exports = {
   DEFAULT_RADIUS_M, MIN_RADIUS_M, MAX_RADIUS_M,
   DEFAULT_DWELL_SEC, MIN_DWELL_SEC, MAX_DWELL_SEC,
   ACC_CAP_M, ACC_MAX_M, MIN_OUTSIDE_HITS,
-  DEFAULT_STALE_SEC,
+  DEFAULT_STALE_SEC, STALE_MUTED_FACILITIES,
   ENROLL_TTL_MS, MAX_ENROLL_OPEN, MAX_FACILITIES, MAX_DEVICES,
   SWEEP_CONFIRM_MAX, DIGEST_LINES_MAX,
   PERM_VALUES,
